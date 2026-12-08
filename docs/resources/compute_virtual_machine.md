@@ -361,11 +361,13 @@ resource "cloudtemple_compute_virtual_machine" "foo" {
 
 ### Optional
 
-- `allow_vm_restart` (Boolean) Allow the provider to power-cycle the virtual machine when a change requires it — e.g. changing `memory`, `cpu` or `num_cores_per_socket`, or toggling `memory_hot_add_enabled` / `cpu_hot_add_enabled`, while the VM is powered on and the change cannot be applied hot. When false (the default), such a change is refused at plan time instead of restarting the VM.
+- `allow_vm_restart` (Boolean) Allow the provider to power-cycle the virtual machine when a change requires it — changing `memory`, `cpu` or `num_cores_per_socket`, or toggling `memory_hot_add_enabled` / `cpu_hot_add_enabled`, while the VM is powered on and the change cannot be applied hot; or changing `cloud_init`, which is always applied to a stopped machine. When false (the default), such a change is refused at plan time instead of restarting the VM. It is not needed when `power_state = "off"` is applied at the same time, nor to start a machine that is already stopped. For `cloud_init` it authorises the power cycle only: see the cloud-init update guide for what a restart does and does not apply inside the guest.
 - `backup_sla_policies` (Set of String) The IDs of the SLA policies to assign to the virtual machine.
 - `boot_options` (Block List, Max: 1) (see [below for nested schema](#nestedblock--boot_options))
 - `clone_virtual_machine_id` (String) The ID of the virtual machine to clone. Conflict with `content_library_item_id`, `marketplace_item_id` and `guest_operating_system_moref`.
 - `cloud_init` (Map of String) A set of cloud-init compatible key/value used to configure the virtual machine.
+
+	For virtual machines protected by High Availability (HA), we recommend using `guestinfo` through `extra_config` for cloud-init. Using this `cloud_init` attribute or vApp Properties carries a risk of reinitialising the VM's guest configuration when HA restarts it after a host crash. See the [VMware cloud-init guide](../guides/vmware-cloud-init-updates.md#virtual-machines-protected-by-high-availability-ha).
 					
 	List of cloud-init compatible keys :
 	- `user-data` (This value should be base64 encoded)
@@ -378,7 +380,9 @@ resource "cloudtemple_compute_virtual_machine" "foo" {
 	
 	If you need more informations, please refer to the cloud-init documentation about the OVF datasource.
 
-	NB : The cloud-init configuration is only triggered at virtual machine first startup and requires a cloud-init compatible OVF.
+	Cloud-init normally applies per-instance configuration on first startup; per-boot modules can run on subsequent boots. A cloud-init compatible OVF is required.
+
+	When using this `cloud_init` attribute or vApp Properties, an HA restart after a host crash can cause cloud-init to reapply its initial configuration and reinitialise the VM's guest configuration. For HA-protected VMs, we recommend using `guestinfo` through `extra_config`.
 	For exemple, you can use this [Ubuntu Cloud Image](https://cloud-images.ubuntu.com/) and convert it to an OVF.
 - `content_library_id` (String) The ID of the content library to clone from. Conflict with `clone_virtual_machine_id`.
 - `content_library_item_id` (String) The ID of the content library item to clone. Conflict with `clone_virtual_machine_id`.
@@ -399,6 +403,8 @@ Supported configurations include:
 - Disk configuration: 'disk.enableUUID'
 - PCI Passthrough: 'pciPassthru.use64BitMMIO', 'pciPassthru.64bitMMioSizeGB'
 - Guest info for cloud-init: 'guestinfo.userdata', 'guestinfo.userdata.encoding', 'guestinfo.metadata', 'guestinfo.metadata.encoding'
+
+For virtual machines protected by High Availability (HA), guestinfo is the recommended method for cloud-init. Using the cloud_init attribute or vApp Properties carries a risk of reinitialising the VM's guest configuration when HA restarts it after a host crash.
 
 Note: Changes to extra_config may require a virtual machine restart to take effect.
 - `guest_operating_system_moref` (String) The operating system to launch the virtual machine with.
