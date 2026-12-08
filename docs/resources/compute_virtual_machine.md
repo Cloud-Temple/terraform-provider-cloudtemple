@@ -366,6 +366,8 @@ resource "cloudtemple_compute_virtual_machine" "foo" {
 - `boot_options` (Block List, Max: 1) (see [below for nested schema](#nestedblock--boot_options))
 - `clone_virtual_machine_id` (String) The ID of the virtual machine to clone. Conflict with `content_library_item_id`, `marketplace_item_id` and `guest_operating_system_moref`.
 - `cloud_init` (Map of String) A set of cloud-init compatible key/value used to configure the virtual machine.
+
+	For virtual machines protected by High Availability (HA), we recommend using `guestinfo` through `extra_config` for cloud-init. Using this `cloud_init` attribute or vApp Properties carries a risk of reinitialising the VM's guest configuration when HA restarts it after a host crash. See the [VMware cloud-init guide](../guides/vmware-cloud-init-updates.md#virtual-machines-protected-by-high-availability-ha).
 					
 	List of cloud-init compatible keys :
 	- `user-data` (This value should be base64 encoded)
@@ -399,6 +401,8 @@ Supported configurations include:
 - Disk configuration: 'disk.enableUUID'
 - PCI Passthrough: 'pciPassthru.use64BitMMIO', 'pciPassthru.64bitMMioSizeGB'
 - Guest info for cloud-init: 'guestinfo.userdata', 'guestinfo.userdata.encoding', 'guestinfo.metadata', 'guestinfo.metadata.encoding'
+
+For virtual machines protected by High Availability (HA), guestinfo is the recommended method for cloud-init. Using the cloud_init attribute or vApp Properties carries a risk of reinitialising the VM's guest configuration when HA restarts it after a host crash.
 
 Note: Changes to extra_config may require a virtual machine restart to take effect.
 - `guest_operating_system_moref` (String) The operating system to launch the virtual machine with.

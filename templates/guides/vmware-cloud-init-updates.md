@@ -13,6 +13,20 @@ without sending any cloud-init update. The state then contained the requested
 values while the VM retained its original properties, and the next plan was empty.
 The update now confirms the properties before recording success.
 
+## Virtual machines protected by High Availability (HA)
+
+For virtual machines protected by HA, **we recommend using VMware `guestinfo`
+for cloud-init**, configured through the resource's `extra_config` attribute.
+Use `guestinfo.userdata` and `guestinfo.metadata`, with their respective
+`guestinfo.userdata.encoding` and `guestinfo.metadata.encoding` keys, and an
+image configured to consume them through cloud-init's VMware datasource.
+
+> **Risk of guest configuration reset after a host crash:** when HA restarts a
+> VM after its host crashes, cloud-init data supplied through the provider's
+> `cloud_init` attribute or through **vApp Properties** can cause the VM's guest
+> configuration to be reinitialised. This is why `guestinfo` is the recommended
+> method for HA-protected VMs.
+
 ## Applying a change
 
 The update always runs with the virtual machine stopped. The provider can take
