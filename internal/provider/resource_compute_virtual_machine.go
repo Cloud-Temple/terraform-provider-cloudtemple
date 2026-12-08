@@ -106,7 +106,9 @@ func resourceVirtualMachine() *schema.Resource {
 	
 	If you need more informations, please refer to the cloud-init documentation about the OVF datasource.
 
-	NB : The cloud-init configuration is only triggered at virtual machine first startup and requires a cloud-init compatible OVF.
+	Cloud-init normally applies per-instance configuration on first startup; per-boot modules can run on subsequent boots. A cloud-init compatible OVF is required.
+
+	When using this ` + "`cloud_init`" + ` attribute or vApp Properties, an HA restart after a host crash can cause cloud-init to reapply its initial configuration and reinitialise the VM's guest configuration. For HA-protected VMs, we recommend using ` + "`guestinfo` through `extra_config`" + `.
 	For exemple, you can use this [Ubuntu Cloud Image](https://cloud-images.ubuntu.com/) and convert it to an OVF.
 				`,
 				Elem: &schema.Schema{
