@@ -17,13 +17,14 @@ server and space. Tokens, endpoints, graph identifiers, and all other server
 parameters belong in MCP client configuration, never in these rules. The LONG
 binding is managed server-side and reported by `long_status`.
 
-## Capability gate — resolve once per session
+## Capability gate — one initial probe, retries only on request
 
 Start with memory **off**. Inspect the tools already exposed to the session;
-this requires no server call. If no Hivemind tool is exposed, stop here and work
-from repository files. Do not probe a different server.
+this requires no server call. If no Hivemind tool is exposed, skip the initial
+probe and work from repository files; the retry offer below still applies if
+the server is known to be configured. Do not probe a different server.
 
-If Hivemind exposes `space_info`, make exactly one capability probe:
+If Hivemind exposes `space_info`, make exactly one initial capability probe:
 
 ```text
 space_info(space_id="terraform-provider")
@@ -33,17 +34,33 @@ space_info(space_id="terraform-provider")
 | --- | --- | --- |
 | No Hivemind tool is exposed | Off | No probe; use repository files |
 | Some Hivemind tools are exposed, but `space_info` is missing | Off | No probe; use repository files |
-| The single probe succeeds and confirms access to the exact project space | On | Follow the conditional protocol below |
+| An initial or user-requested probe succeeds and confirms access to the exact project space | On | Follow the conditional protocol below |
 | Permission denied, or the credential does not carry the project space | Off | Use repository files |
 | Missing-space response, partial listing, incomplete or ambiguous response | Off | Use repository files |
 | Transport error, timeout, or any other outcome than confirmed success | Off | Use repository files |
 
-There is no retry loop, second probe, or later capability probe in the same
-session, including after context compaction or consolidation. Preserve the
-decision across context changes; if it is lost, keep memory off for the rest of
-the session. If a later required memory tool is missing or a memory call fails,
-turn memory off for the rest of the session and continue from repository files.
-Do not retry failed calls or automatically resubmit an ambiguous write.
+Do not automatically retry access or run another capability probe, including
+after context compaction or consolidation. Preserve the decision across context
+changes; if it is lost, keep memory off unless the user explicitly requests a
+retry. If a later required memory tool is missing or a memory call fails, turn
+memory off and continue from repository files.
+
+If memory is off and Hivemind is known to be configured (its tools are exposed,
+the client's available configuration identifies it, or the user confirms it),
+**offer once per session to retry access on the user's request**. This also applies when a
+configured server's tools are temporarily unavailable. Do not offer a retry to
+a contributor with no configured Hivemind server or ask them to install one.
+Continue independent repository work while awaiting their answer; silence is
+not permission to retry.
+
+Each explicit user request to retry authorizes exactly one new
+`space_info(space_id="terraform-provider")` probe, only when that tool is
+exposed. Until then, memory stays off; do not invent a call or use another
+server. Apply the same decision table: only confirmed access turns memory on,
+then reload the session-start context before using memory. Failure leaves it
+off, with no automatic follow-up or repeated offer. A request to retry access
+does not authorize replaying failed writes, consolidation, or ingestion; never
+automatically resubmit an ambiguous write.
 
 An access refusal is never evidence that the space is absent. **Never create or
 recreate a space, change its binding, bind to another space, fall back to a
@@ -54,18 +71,21 @@ boundary. This task protocol grants no space-creation or binding authority.
 ## Degraded mode — proceed silently
 
 When memory is off, skip every memory operation, including notes, consolidation,
-and LONG access. Continue the requested repository work normally. If a notice is
-useful, emit only this line, verbatim, **at most once per session**:
+and LONG access, except the single access probe explicitly requested under the
+retry rule above. Continue the requested repository work normally. If a notice
+is useful, emit only this line, verbatim, **at most once per session**:
 
 ```text
 Note: project memory (hivemind / terraform-provider) is unavailable in this session — working from repository files.
 ```
 
-Do not repeat it or ask the contributor to configure memory to continue. Memory
-unavailability is session-local state: never include this notice, the capability
-decision, or related infrastructure diagnostics in issues, PR bodies or comments,
-commit messages, reviews, or the changelog. It does not leave a code or Project
-operation incomplete.
+Do not repeat it or ask the contributor to configure memory to continue. The
+one-time retry offer for a known configured server is separate from this notice
+and stays in the user conversation. Memory unavailability is session-local
+state: never include this notice, the capability decision, or related
+infrastructure diagnostics in issues, PR bodies or comments, commit messages,
+reviews, or the changelog. It does not leave a code or Project operation
+incomplete.
 
 ## Responsibility separation
 
@@ -101,7 +121,8 @@ Use the exposed Hivemind tools in this order:
 Do not replace `mid_read_all` with individual startup reads. Use `mid_read` for
 a specific file only when re-reading changed context is useful. After context
 loss or a confirmed consolidation, reload only the context that changed, without
-repeating the capability probe. Do not restart the protocol at every message.
+automatically repeating the capability probe. Do not restart the protocol at
+every message.
 Never assume a bank hierarchy: `space_rules` defines it.
 
 ## During work — SHORT notes
