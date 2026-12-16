@@ -4,7 +4,7 @@
 
 UPGRADE NOTES :
 
-  * `cloudtemple_public_cloud_vm_snapshot`: the documented role for creating and deleting snapshots is now `public_cloud_vm_instances_snapshot`, alongside the existing `public_cloud_vm_instances_read` and `activity_read` roles. Once the API's dedicated snapshot permissions are deployed, `public_cloud_vm_instances_management` alone is no longer sufficient. Existing tokens holding the management role are migrated at deployment; tokens created afterwards must explicitly include the snapshot role. This documentation change must be released after the API change reaches production (#554).
+  * `cloudtemple_public_cloud_vm_snapshot`: documents `public_cloud_vm_instances_snapshot` as an alternative to `public_cloud_vm_instances_management` for creating and deleting snapshots without granting full VM management. Either write role can be used; `public_cloud_vm_instances_read` and `activity_read` remain required. Existing tokens and configurations remain valid, and no configuration change is required (#554).
 
   * **`cloudtemple_compute_virtual_machine` — Windows administrator password:** `customize.windows_config.password` is now required and validated at plan time. Configurations with an omitted or noncompliant password now fail `terraform plan`, including unchanged existing configurations. Supply at least 8 characters from at least 3 of the 5 documented character categories, without `administrator` or `administrateur` (case-insensitive). A template's stricter local password policy may still reject an API-compliant password. The domain-join account's `domain.admin_password` is unaffected. No state migration or VM replacement is introduced (#562).
 

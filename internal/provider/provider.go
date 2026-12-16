@@ -237,9 +237,11 @@ func New(version string) func() *schema.Provider {
 				"cloudtemple_vpc_floating_ip_binding": documentResource(resourceVPCFloatingIPBinding(), "vpc_write", "vpc_read", "activity_read"),
 
 				// Public Cloud VM Instances
-				"cloudtemple_public_cloud_vm_instance":        documentResource(resourcePublicCloudVMInstance(), "public_cloud_vm_instances_management", "public_cloud_vm_instances_read", "activity_read"),
-				"cloudtemple_public_cloud_vm_disk":            documentResource(resourcePublicCloudVMDisk(), "public_cloud_vm_instances_management", "public_cloud_vm_instances_read", "activity_read"),
-				"cloudtemple_public_cloud_vm_snapshot":        documentResource(resourcePublicCloudVMSnapshot(), "public_cloud_vm_instances_snapshot", "public_cloud_vm_instances_read", "activity_read"),
+				"cloudtemple_public_cloud_vm_instance": documentResource(resourcePublicCloudVMInstance(), "public_cloud_vm_instances_management", "public_cloud_vm_instances_read", "activity_read"),
+				"cloudtemple_public_cloud_vm_disk":     documentResource(resourcePublicCloudVMDisk(), "public_cloud_vm_instances_management", "public_cloud_vm_instances_read", "activity_read"),
+				"cloudtemple_public_cloud_vm_snapshot": documentResourceWithRoleAlternatives(resourcePublicCloudVMSnapshot(),
+					[]string{"public_cloud_vm_instances_management", "public_cloud_vm_instances_snapshot"},
+					[]string{"public_cloud_vm_instances_read"}, []string{"activity_read"}),
 				"cloudtemple_public_cloud_vm_network_adapter": documentResource(resourcePublicCloudVMNetworkAdapter(), "public_cloud_vm_instances_management", "public_cloud_vm_instances_read", "activity_read"),
 			},
 		}
@@ -571,17 +573,32 @@ func documentResource(r *schema.Resource, roles ...string) *schema.Resource {
 }
 
 func documentPermissions(prefix string, r *schema.Resource, roles ...string) {
+	groups := make([][]string, len(roles))
+	for i, role := range roles {
+		groups[i] = []string{role}
+	}
+	documentPermissionGroups(prefix, r, groups...)
+}
+
+// Each group is required; any one role within a group satisfies that group.
+func documentResourceWithRoleAlternatives(r *schema.Resource, groups ...[]string) *schema.Resource {
+	documentPermissionGroups("To manage this resource", r, groups...)
+	return r
+}
+
+func documentPermissionGroups(prefix string, r *schema.Resource, groups ...[]string) {
 	r.Description = strings.TrimSpace(r.Description)
 
-	if len(roles) == 1 {
-		r.Description += fmt.Sprintf("\n\n%s you will need the `%s` role.", prefix, roles[0])
+	if len(groups) == 1 && len(groups[0]) == 1 {
+		r.Description += fmt.Sprintf("\n\n%s you will need the `%s` role.", prefix, groups[0][0])
 
 	} else {
 		r.Description += fmt.Sprintf("\n\n%s you will need the following roles:\n", prefix)
-		for i, r := range roles {
-			roles[i] = fmt.Sprintf("  - `%s`", r)
+		lines := make([]string, len(groups))
+		for i, group := range groups {
+			lines[i] = "  - `" + strings.Join(group, "` or `") + "`"
 		}
-		r.Description += strings.Join(roles, "\n")
+		r.Description += strings.Join(lines, "\n")
 	}
 }
 
