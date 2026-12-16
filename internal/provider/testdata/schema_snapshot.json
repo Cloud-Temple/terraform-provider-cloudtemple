@@ -1386,6 +1386,13 @@
           "optional": true,
           "elem_kind": "nil"
         },
+        "memory_limit": {
+          "type": "TypeInt",
+          "optional": true,
+          "computed": true,
+          "has_validate_func": true,
+          "elem_kind": "nil"
+        },
         "memory_reservation": {
           "type": "TypeInt",
           "optional": true,

@@ -29,6 +29,12 @@ resource "cloudtemple_compute_virtual_machine" "scratch" {
   cpu_hot_remove_enabled = true
   memory_hot_add_enabled = true
 
+  # -1 enables unlimited memory. For a finite limit, use a positive number
+  # of whole MiB in bytes, e.g. 8 * 1024 * 1024 * 1024 for 8 GiB.
+  # Omitting memory_limit preserves the existing limit. It does not change
+  # the configured RAM (memory) or the guaranteed RAM (memory_reservation).
+  memory_limit = -1
+
   datacenter_id                = data.cloudtemple_compute_virtual_datacenter.dc.id
   host_cluster_id              = data.cloudtemple_compute_host_cluster.flo.id
   datastore_cluster_id         = data.cloudtemple_compute_datastore_cluster.koukou.id
