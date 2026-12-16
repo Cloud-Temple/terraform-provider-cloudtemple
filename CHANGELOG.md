@@ -2,6 +2,10 @@
 
 # 1.14.0 (Unreleased)
 
+UPGRADE NOTES :
+
+  * **`cloudtemple_compute_virtual_machine` — Windows administrator password:** `customize.windows_config.password` is now required and validated at plan time. Configurations with an omitted or noncompliant password now fail `terraform plan`, including unchanged existing configurations. Supply at least 8 characters from at least 3 of the 5 documented character categories, without `administrator` or `administrateur` (case-insensitive). A template's stricter local password policy may still reject an API-compliant password. The domain-join account's `domain.admin_password` is unaffected. No state migration or VM replacement is introduced (#562).
+
 BUG FIXES :
 
   * `cloudtemple_object_storage_bucket`: importing an existing bucket now reads it by the imported bucket name instead of the still-empty `name` attribute. Previously import requested the bucket list and failed with `cannot unmarshal array into Go value of type client.Bucket`. Empty bucket names are now rejected before making a read request. The `whitelist` attribute is still not refreshed from the API (#504); importing a custom-access bucket therefore leaves that attribute unset (#552).
