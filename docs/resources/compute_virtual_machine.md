@@ -343,7 +343,7 @@ resource "cloudtemple_compute_virtual_machine" "foo" {
       auto_logon       = true
       auto_logon_count = 3
       timezone         = 105
-      password         = "azerty"
+      password         = "Replace-Me-123!"
       workgroup        = "cloudtemple"
     }
   }
@@ -515,16 +515,14 @@ Optional:
 
 Required:
 
-- `auto_logon` (Boolean) Flag to determine whether or not the machine automatically logs on as Administrator. See also the password property.
-										If the AutoLogon flag is set, password must not be blank or the guest customization will fail.
+- `auto_logon` (Boolean) Flag to determine whether or not the machine automatically logs on as Administrator.
 - `auto_logon_count` (Number) If the AutoLogon flag is set, then the AutoLogonCount property specifies the number of times the machine should automatically log on as Administrator. Generally it should be 1, but if your setup requires a number of reboots, you may want to increase it.
+- `password` (String, Sensitive) The required Windows administrator password. Must contain at least 8 characters and characters from at least 3 of these 5 categories: uppercase letters, lowercase letters, digits 0-9, special characters (`` -!"#$%&'()*,./:;?@[]^_`{|}~+<=>\ ``), and letters without case. Currency symbols other than the explicitly listed dollar sign do not count as special characters. Must not contain administrator or administrateur (case-insensitive). A template with a stricter local password policy can still refuse a password accepted by the API.
 - `timezone` (Number) The time zone index for the virtual machine. Numbers correspond to time zones listed at [ Microsoft Time Zone Index Values](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms912391(v=winembedded.11)).
 
 Optional:
 
 - `domain` (Block List, Max: 1) The domain identification informations to provide to the Windows guest os. (see [below for nested schema](#nestedblock--customize--windows_config--domain))
-- `password` (String, Sensitive) The new administrator password for the machine. To specify that the password should be set to blank (that is, no password), set the password value to NULL. Because of encryption, "" is NOT a valid value.
-										If password is set to blank and autoLogon is set, the guest customization will fail.
 - `workgroup` (String) The workgroup that the virtual machine should join. If this value is supplied, then the domain name and authentication fields must be empty.
 
 <a id="nestedblock--customize--windows_config--domain"></a>

@@ -1213,8 +1213,9 @@
                 },
                 "password": {
                   "type": "TypeString",
-                  "optional": true,
+                  "required": true,
                   "sensitive": true,
+                  "has_validate_func": true,
                   "elem_kind": "nil"
                 },
                 "timezone": {

@@ -295,7 +295,7 @@ resource "cloudtemple_compute_virtual_machine" "foo" {
       auto_logon       = true
       auto_logon_count = 3
       timezone         = 105
-      password         = "azerty"
+      password         = "Replace-Me-123!"
       workgroup        = "cloudtemple"
     }
   }

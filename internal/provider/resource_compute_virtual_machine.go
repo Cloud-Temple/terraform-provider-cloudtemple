@@ -203,11 +203,9 @@ func resourceVirtualMachine() *schema.Resource {
 							Elem: &schema.Resource{
 								Schema: map[string]*schema.Schema{
 									"auto_logon": {
-										Type:     schema.TypeBool,
-										Required: true,
-										Description: `
-										Flag to determine whether or not the machine automatically logs on as Administrator. See also the password property.
-										If the AutoLogon flag is set, password must not be blank or the guest customization will fail.`,
+										Type:        schema.TypeBool,
+										Required:    true,
+										Description: "Flag to determine whether or not the machine automatically logs on as Administrator.",
 									},
 									"auto_logon_count": {
 										Type:        schema.TypeInt,
@@ -220,11 +218,11 @@ func resourceVirtualMachine() *schema.Resource {
 										Description: "The time zone index for the virtual machine. Numbers correspond to time zones listed at [ Microsoft Time Zone Index Values](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms912391(v=winembedded.11)).",
 									},
 									"password": {
-										Type:     schema.TypeString,
-										Optional: true,
-										Description: `The new administrator password for the machine. To specify that the password should be set to blank (that is, no password), set the password value to NULL. Because of encryption, "" is NOT a valid value.
-										If password is set to blank and autoLogon is set, the guest customization will fail.`,
-										Sensitive: true,
+										Type:         schema.TypeString,
+										Required:     true,
+										Description:  "The required Windows administrator password. Must contain at least 8 characters and characters from at least 3 of these 5 categories: uppercase letters, lowercase letters, digits 0-9, special characters (`` " + windowsPasswordSpecialCharacters + " ``), and letters without case. Currency symbols other than the explicitly listed dollar sign do not count as special characters. Must not contain administrator or administrateur (case-insensitive). A template with a stricter local password policy can still refuse a password accepted by the API.",
+										Sensitive:    true,
+										ValidateFunc: validateWindowsPassword,
 									},
 									"domain": {
 										Type:          schema.TypeList,
