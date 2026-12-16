@@ -5,7 +5,7 @@ subcategory: "Public Cloud VM Instances"
 description: |-
   Manages a snapshot of a Public Cloud VM instance. Create and delete are asynchronous. The snapshot has no mutable attribute (name and virtualmachineid are immutable), and reverting a VM to a snapshot is not exposed by this provider.
   To manage this resource you will need the following roles:
-    - public_cloud_vm_instances_management
+    - public_cloud_vm_instances_snapshot
     - public_cloud_vm_instances_read
     - activity_read
 ---
@@ -15,7 +15,7 @@ description: |-
 Manages a snapshot of a Public Cloud VM instance. Create and delete are asynchronous. The snapshot has no mutable attribute (name and virtual_machine_id are immutable), and reverting a VM to a snapshot is not exposed by this provider.
 
 To manage this resource you will need the following roles:
-  - `public_cloud_vm_instances_management`
+  - `public_cloud_vm_instances_snapshot`
   - `public_cloud_vm_instances_read`
   - `activity_read`
 
