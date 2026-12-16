@@ -77,6 +77,12 @@ resource "cloudtemple_compute_virtual_machine" "scratch" {
   cpu_hot_remove_enabled = true
   memory_hot_add_enabled = true
 
+  # -1 enables unlimited memory. For a finite limit, use a positive number
+  # of whole MiB in bytes, e.g. 8 * 1024 * 1024 * 1024 for 8 GiB.
+  # Omitting memory_limit preserves the existing limit. It does not change
+  # the configured RAM (memory) or the guaranteed RAM (memory_reservation).
+  memory_limit = -1
+
   datacenter_id                = data.cloudtemple_compute_virtual_datacenter.dc.id
   host_cluster_id              = data.cloudtemple_compute_host_cluster.flo.id
   datastore_cluster_id         = data.cloudtemple_compute_datastore_cluster.koukou.id
@@ -412,7 +418,8 @@ Note: Changes to extra_config may require a virtual machine restart to take effe
 - `marketplace_item_id` (String) The ID of the marketplace item to deploy. Conflict with `clone_virtual_machine_id` and `content_library_item_id`.
 - `memory` (Number) In bytes. The quantity of memory to start the virtual machine with. Required when deploying from scratch (`guest_operating_system_moref`); inherited from the source and read back from the platform when omitted on clone / content library / marketplace deployments.
 - `memory_hot_add_enabled` (Boolean) Flag that indicate if hot add of memory is enabled or not.
-- `memory_reservation` (Number) In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines.
+- `memory_limit` (Number) Memory limit in bytes, or -1 for unlimited memory. Finite limits must be positive multiples of 1048576 (one MiB) and at least the memory reservation. When omitted, preserves the existing limit and reads it from the platform. This does not change the configured RAM (memory) or guaranteed RAM (memory_reservation).
+- `memory_reservation` (Number) In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. When omitted, preserves the existing reservation; set 0 explicitly to clear it.
 - `num_cores_per_socket` (Number) Number of cores per socket. Read back from the platform when omitted.
 - `os_disk` (Block List) OS disks created from content lib item deployment or virtual machine clone. (see [below for nested schema](#nestedblock--os_disk))
 - `os_network_adapter` (Block List) OS network adapters created from content lib item deployment or virtual machine clone. (see [below for nested schema](#nestedblock--os_network_adapter))

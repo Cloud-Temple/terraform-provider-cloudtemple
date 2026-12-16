@@ -2,9 +2,15 @@
 
 # 1.14.0 (Unreleased)
 
+FEATURES :
+
+  * `cloudtemple_compute_virtual_machine`: add `memory_limit` in bytes, with `-1` for unlimited memory. The setting is applied during provisioning and updated in place; refresh and import read the platform limit. Omitting it preserves the existing limit, including on unrelated updates. An omitted `memory_reservation` is also preserved instead of being sent as zero. Finite limits must be positive whole MiB and at least the effective reservation. APIs that omit limit metadata remain compatible for previously unmanaged limits; managing the setting requires readable limit metadata (#565).
+
 UPGRADE NOTES :
 
   * `cloudtemple_public_cloud_vm_snapshot`: documents `public_cloud_vm_instances_snapshot` as an alternative to `public_cloud_vm_instances_management` for creating and deleting snapshots without granting full VM management. Either write role can be used; `public_cloud_vm_instances_read` and `activity_read` remain required. Existing tokens and configurations remain valid, and no configuration change is required (#554).
+
+  * `cloudtemple_compute_virtual_machine`: omitting `memory_reservation` now preserves the platform reservation during sizing updates. Set `memory_reservation = 0` explicitly to clear a reservation (#565).
 
   * **`cloudtemple_compute_virtual_machine` — Windows administrator password:** `customize.windows_config.password` is now required and validated at plan time. Configurations with an omitted or noncompliant password now fail `terraform plan`, including unchanged existing configurations. Supply at least 8 characters from at least 3 of the 5 documented character categories, without `administrator` or `administrateur` (case-insensitive). A template's stricter local password policy may still reject an API-compliant password. The domain-join account's `domain.admin_password` is unaffected. No state migration or VM replacement is introduced (#562).
 

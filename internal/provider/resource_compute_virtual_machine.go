@@ -330,9 +330,16 @@ func resourceVirtualMachine() *schema.Resource {
 				Computed:     true,
 				ValidateFunc: validation.IntAtLeast(1),
 			},
+			"memory_limit": {
+				Type:         schema.TypeInt,
+				Description:  "Memory limit in bytes, or -1 for unlimited memory. Finite limits must be positive multiples of 1048576 (one MiB) and at least the memory reservation. When omitted, preserves the existing limit and reads it from the platform. This does not change the configured RAM (memory) or guaranteed RAM (memory_reservation).",
+				Optional:     true,
+				Computed:     true,
+				ValidateFunc: validateVMwareMemoryLimit,
+			},
 			"memory_reservation": {
 				Type:        schema.TypeInt,
-				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines.",
+				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. When omitted, preserves the existing reservation; set 0 explicitly to clear it.",
 				Optional:    true,
 			},
 			"cpu": {
@@ -838,6 +845,7 @@ Test mode creates temporary virtual machines for development or testing, snapsho
 			},
 		},
 		CustomizeDiff: customdiff.All(
+			vmwareMemoryLimitDiff,
 			// Plan-time IPAM collision check. Advisory: it skips unresolved
 			// network ids, and the create/update preconditions remain the gate.
 			func(ctx context.Context, diff *schema.ResourceDiff, meta any) error {
@@ -1138,10 +1146,15 @@ func resolveVMwareUpdateSizing(dMemory, dCPU, dCores int, live *client.VirtualMa
 
 func computeVirtualMachineCreate(ctx context.Context, d *schema.ResourceData, meta any) (diags diag.Diagnostics) {
 	c := getClient(meta)
+	ctx, recoverMemoryLimit := vmwareTrackMemoryLimit(ctx, d, c)
+	defer recoverMemoryLimit(&diags)
 
 	// Same structural guarantee as the update: a create that fails after the virtual
 	// machine exists must not leave an unapplied address recorded either.
 	defer rollbackInlineAdapterIPsOnAnyError(d, &diags)
+	if err := vmwareMemoryLimitConfigCheck(d); err != nil {
+		return refuseBeforeAnyMutation(d, diag.FromErr(err))
+	}
 
 	// #549 runtime backstop, in the spirit of the #395 one further down: the
 	// plan-time cloud_init rules all fail open on an unresolved value, and
@@ -1494,6 +1507,11 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 			})
 	}
 
+	memoryLimit, err := vmwareReadMemoryLimit(ctx, d, vm)
+	if err != nil {
+		return diag.FromErr(err)
+	}
+
 	// Normaliser le power state pour qu'il soit cohérent avec l'entrée
 	switch vm.PowerState {
 	case "running":
@@ -1519,6 +1537,9 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 
 	// Mapper les données en utilisant la fonction helper
 	vmData := helpers.FlattenVirtualMachine(vm)
+	if memoryLimit != nil {
+		vmData["memory_limit"] = *memoryLimit
+	}
 	vmData["backup_sla_policies"] = slaPoliciesIds
 
 	// Récupérer les OS disks
@@ -1725,14 +1746,13 @@ func resolveVMwareBoolFromConfig(raw cty.Value, attr string, live bool) (value, 
 	return cfg, cfg != live
 }
 
-// vmwareBuildSizingRequest assembles the VMware update payload. The VMware update
-// API always carries these fields (no omitempty), so every call is a full
-// reassertion; callers pass values already resolved against the live VM.
+// vmwareBuildSizingRequest assembles the VMware update payload. Sizing and hot
+// flags are reasserted from resolved live values; allocation and boot settings
+// are included only when explicitly configured.
 func vmwareBuildSizingRequest(d *schema.ResourceData, memory, cpu, cores int, memHotAdd, cpuHotAdd, cpuHotRemove bool) *client.UpdateVirtualMachineRequest {
 	req := &client.UpdateVirtualMachineRequest{
 		Id:                           d.Id(),
 		Ram:                          memory,
-		MemoryReservation:            d.Get("memory_reservation").(int),
 		Cpu:                          cpu,
 		CorePerSocket:                cores,
 		HotCpuAdd:                    cpuHotAdd,
@@ -1741,6 +1761,7 @@ func vmwareBuildSizingRequest(d *schema.ResourceData, memory, cpu, cores int, me
 		ExposeHardwareVirtualization: d.Get("expose_hardware_virtualization").(bool),
 	}
 	req.BootOptions = buildVMwareBootOptions(d)
+	vmwareSetMemoryAllocationRequest(d, req)
 	return req
 }
 
@@ -1785,11 +1806,18 @@ func vmwareCreateSizingPatch(ctx context.Context, c *client.Client, d *schema.Re
 	dCPU := d.Get("cpu").(int)
 	dCores := d.Get("num_cores_per_socket").(int)
 	var live *client.VirtualMachine
-	if dMemory == 0 || dCPU == 0 || dCores == 0 {
+	limitConfigured := !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull()
+	allocationConfigured := limitConfigured || !vmwareRawAttribute(d.GetRawConfig(), "memory_reservation").IsNull()
+	if dMemory == 0 || dCPU == 0 || dCores == 0 || allocationConfigured {
 		var rerr error
 		live, rerr = c.Compute().VirtualMachine().Read(ctx, d.Id())
 		if rerr != nil {
 			return diag.Errorf("failed to read virtual machine to resolve memory/cpu/num_cores_per_socket: %s", rerr)
+		}
+	}
+	if allocationConfigured {
+		if _, err := vmwarePrepareMemoryLimit(ctx, d, live); err != nil {
+			return diag.FromErr(err)
 		}
 	}
 	memory, cpu, cores, rerr := resolveVMwareUpdateSizing(dMemory, dCPU, dCores, live)
@@ -1816,6 +1844,10 @@ func vmwareUpdateSizing(ctx context.Context, c *client.Client, d *schema.Resourc
 	if live == nil {
 		return false, diag.Errorf("the virtual machine %s could not be read (it no longer exists or the token is not allowed to read it); refusing to update to avoid acting on unknown live state", d.Id())
 	}
+	limitChanged, err := vmwarePrepareMemoryLimit(ctx, d, live)
+	if err != nil {
+		return false, refuseBeforeAnyMutation(d, diag.FromErr(err))
+	}
 
 	memory, cpu, cores, rerr := resolveVMwareUpdateSizing(d.Get("memory").(int), d.Get("cpu").(int), d.Get("num_cores_per_socket").(int), live)
 	if rerr != nil {
@@ -1826,7 +1858,7 @@ func vmwareUpdateSizing(ctx context.Context, c *client.Client, d *schema.Resourc
 	cpuHotAdd, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", live.CpuHotAddEnabled)
 	cpuHotRemove, _ := resolveVMwareBoolFromConfig(raw, "cpu_hot_remove_enabled", live.CpuHotRemoveEnabled)
 
-	if !vmwareSizingNeedsPatch(memory, cpu, cores, memHotAdd, cpuHotAdd, cpuHotRemove, live,
+	if !limitChanged && !vmwareSizingNeedsPatch(memory, cpu, cores, memHotAdd, cpuHotAdd, cpuHotRemove, live,
 		d.HasChange("memory_reservation"), d.HasChange("expose_hardware_virtualization"), d.HasChange("boot_options")) {
 		return false, nil
 	}
@@ -1922,17 +1954,34 @@ func computeVirtualMachineUpdate(ctx context.Context, d *schema.ResourceData, me
 
 func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any, updatePower bool, customizing bool) (diags diag.Diagnostics) {
 	c := getClient(meta)
+	ctx, recoverMemoryLimit := vmwareTrackMemoryLimit(ctx, d, c)
+	defer recoverMemoryLimit(&diags)
 
 	// Structural state-safety guarantee: ANY error from this function rolls the
 	// unapplied inline VPC static IPs back, so no error return can record an address
 	// that was never applied. See rollbackInlineAdapterIPsOnAnyError.
 	defer rollbackInlineAdapterIPsOnAnyError(d, &diags)
+	if err := vmwareMemoryLimitConfigCheck(d); err != nil {
+		return refuseBeforeAnyMutation(d, diag.FromErr(err))
+	}
 
 	if d.Id() == "" {
 		return diag.Errorf("internal error: updateVirtualMachine called without a virtual machine id")
 	}
 
 	if !customizing && d.HasChange("cloud_init") {
+		// Cloud-init may stop the VM and mutate vApp properties before its
+		// final read. Validate managed/previously observed allocation first.
+		if !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull() ||
+			!vmwareRawAttribute(d.GetRawConfig(), "memory_reservation").IsNull() || vmwarePriorMemoryLimit(d) != nil {
+			live, err := c.Compute().VirtualMachine().Read(ctx, d.Id())
+			if err != nil {
+				return refuseBeforeAnyMutation(d, diag.Errorf("failed to read memory allocation before cloud_init update: %s", err))
+			}
+			if _, err := vmwarePrepareMemoryLimit(ctx, d, live); err != nil {
+				return refuseBeforeAnyMutation(d, diag.FromErr(err))
+			}
+		}
 		return updateVMwareCloudInit(ctx, d, c)
 	}
 
