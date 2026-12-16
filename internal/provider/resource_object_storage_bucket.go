@@ -288,11 +288,21 @@ func objectStorageBucketUpdate(ctx context.Context, d *schema.ResourceData, meta
 			AccessType:  d.Get("access_type").(string),
 			IPWhitelist: buildBucketIPWhitelist(d),
 		})
-		if err != nil {
-			return diag.Errorf("failed to update bucket whitelist: %s", err)
+		if err == nil {
+			_, err = c.Activity().WaitForCompletion(ctx, activityId, getWaiterOptions(ctx))
 		}
-		if _, err := c.Activity().WaitForCompletion(ctx, activityId, getWaiterOptions(ctx)); err != nil {
-			return diag.Errorf("failed to update bucket whitelist: %s", err)
+		if err != nil {
+			// SDK v2 otherwise persists the planned values even on error. Keep
+			// the previous access settings so the next plan retries the change;
+			// whitelist is not refreshed by Read (#551).
+			diags := diag.Errorf("failed to update bucket whitelist: %s", err)
+			for _, key := range []string{"access_type", "whitelist"} {
+				old, _ := d.GetChange(key)
+				if err := d.Set(key, old); err != nil {
+					diags = append(diags, diag.Errorf("failed to restore bucket %s in state: %s", key, err)...)
+				}
+			}
+			return diags
 		}
 	}
 
