@@ -211,7 +211,10 @@ func objectStorageBucketRead(ctx context.Context, d *schema.ResourceData, meta a
 	c := getClient(meta)
 	var diags diag.Diagnostics
 
-	bucket, err := c.ObjectStorage().Bucket().Read(ctx, d.Get("name").(string))
+	// The passthrough importer sets only the ID (the bucket name); the name
+	// attribute is populated by the read below (#552).
+	name := d.Id()
+	bucket, err := c.ObjectStorage().Bucket().Read(ctx, name)
 	if err != nil {
 		return diag.Errorf("failed to read bucket: %s", err)
 	}
@@ -219,7 +222,6 @@ func objectStorageBucketRead(ctx context.Context, d *schema.ResourceData, meta a
 		// A nil read is NOT a deletion: the client maps HTTP 403 to nil. The
 		// bucket listing is unscoped and not provably complete, so we never
 		// auto-remove the resource; we fail closed (#281).
-		name := d.Get("name").(string)
 		return confirmObjectStorageOrKeep(ctx, name, "object storage bucket",
 			func(ctx context.Context) ([]string, error) {
 				buckets, err := c.ObjectStorage().Bucket().ListStrict(ctx)
@@ -251,7 +253,7 @@ func objectStorageBucketRead(ctx context.Context, d *schema.ResourceData, meta a
 	}
 
 	// Read ACL entries
-	aclEntries, err := c.ObjectStorage().Bucket().ListACLEntries(ctx, d.Get("name").(string))
+	aclEntries, err := c.ObjectStorage().Bucket().ListACLEntries(ctx, name)
 	if err != nil {
 		return diag.Errorf("failed to read ACL entries: %s", err)
 	}

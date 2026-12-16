@@ -1,5 +1,11 @@
 ***Warning: Using "Release Candidate" versions (-rc.X) in a **production environment** is **strongly discouraged**, as they may contain unresolved bugs and pose risks to the stability and security of your systems.***
 
+# 1.14.0 (Unreleased)
+
+BUG FIXES :
+
+  * `cloudtemple_object_storage_bucket`: importing an existing bucket now reads it by the imported bucket name instead of the still-empty `name` attribute. Previously import requested the bucket list and failed with `cannot unmarshal array into Go value of type client.Bucket`. Empty bucket names are now rejected before making a read request. The `whitelist` attribute is still not refreshed from the API (#504); importing a custom-access bucket therefore leaves that attribute unset (#552).
+
 # 1.13.0 (Unreleased)
 
 UPGRADE NOTES :

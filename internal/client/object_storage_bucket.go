@@ -1,6 +1,9 @@
 package client
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 type BucketClient struct {
 	c *Client
@@ -77,6 +80,10 @@ func (c *BucketClient) ListStrict(ctx context.Context) ([]*Bucket, error) {
 }
 
 func (c *BucketClient) Read(ctx context.Context, name string) (*Bucket, error) {
+	if name == "" {
+		return nil, fmt.Errorf("bucket name must not be empty")
+	}
+
 	r := c.c.newRequest("GET", "/storage/object/v1/buckets/%s", name)
 	resp, err := c.c.doRequest(ctx, r)
 	if err != nil {
