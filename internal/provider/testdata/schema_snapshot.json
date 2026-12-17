@@ -388,6 +388,7 @@
         "cpu": {
           "type": "TypeInt",
           "required": true,
+          "has_validate_func": true,
           "elem_kind": "nil"
         },
         "dvd_drive": {
@@ -460,6 +461,7 @@
         "memory": {
           "type": "TypeInt",
           "required": true,
+          "has_validate_func": true,
           "elem_kind": "nil"
         },
         "mount_iso": {
