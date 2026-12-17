@@ -8,6 +8,8 @@ FEATURES :
 
 UPGRADE NOTES :
 
+  * `cloudtemple_compute_iaas_opensource_virtual_machine`: cloud-init examples now use `file()` to supply plain YAML. For existing configurations using `filebase64()`, correcting `cloud_init` plans a VM replacement because the attribute is creation-only. Review the plan before applying (#540).
+
   * `cloudtemple_public_cloud_vm_snapshot`: documents `public_cloud_vm_instances_snapshot` as an alternative to `public_cloud_vm_instances_management` for creating and deleting snapshots without granting full VM management. Either write role can be used; `public_cloud_vm_instances_read` and `activity_read` remain required. Existing tokens and configurations remain valid, and no configuration change is required (#554).
 
   * `cloudtemple_compute_virtual_machine`: omitting `memory_reservation` now preserves the platform reservation during sizing updates. Set `memory_reservation = 0` explicitly to clear a reservation (#565).
@@ -15,6 +17,8 @@ UPGRADE NOTES :
   * **`cloudtemple_compute_virtual_machine` — Windows administrator password:** `customize.windows_config.password` is now required and validated at plan time. Configurations with an omitted or noncompliant password now fail `terraform plan`, including unchanged existing configurations. Supply at least 8 characters from at least 3 of the 5 documented character categories, without `administrator` or `administrateur` (case-insensitive). A template's stricter local password policy may still reject an API-compliant password. The domain-join account's `domain.admin_password` is unaffected. No state migration or VM replacement is introduced (#562).
 
 BUG FIXES :
+
+  * `cloudtemple_compute_iaas_opensource_virtual_machine`: correct the cloud-init examples to read plain YAML with `file()` and use the bundled configuration files in both deployment examples. Clarify the encoding and replacement behavior in the resource documentation (#540).
 
   * `cloudtemple_object_storage_bucket`: importing an existing bucket now reads it by the imported bucket name instead of the still-empty `name` attribute. Previously import requested the bucket list and failed with `cannot unmarshal array into Go value of type client.Bucket`. Empty bucket names are now rejected before making a read request. The `whitelist` attribute is still not refreshed from the API (#504); importing a custom-access bucket therefore leaves that attribute unset (#552).
   * `cloudtemple_object_storage_bucket`: a failed whitelist update now restores the previous `whitelist` and `access_type` in Terraform state, whether the API request is rejected or the activity wait fails. The next plan proposes the change again instead of incorrectly reporting no changes (#551).
