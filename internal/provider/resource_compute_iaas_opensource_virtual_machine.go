@@ -198,6 +198,13 @@ Order of the elements in the list is the boot order.`,
 	- ` + "`cloud_config`" + `
 	- ` + "`network_config`" + `
 
+	Both values must contain plain YAML. Use ` + "`file(...)`" + ` to read configuration files,
+	not ` + "`filebase64(...)`" + `: the provider sends these values to the platform unchanged.
+
+	Cloud-init is applied only at creation. Changing this attribute, including replacing
+	` + "`filebase64(...)`" + ` with ` + "`file(...)`" + ` in an existing configuration,
+	plans a replacement of the virtual machine. Review the plan before applying.
+
 	Please note that the virtual machine must have a disk in order to use Cloud-Init.
 	
 	If you need more informations, please refer to the cloud-init documentation about the NoCloud datasource.
