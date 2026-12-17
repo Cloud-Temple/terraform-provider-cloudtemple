@@ -91,10 +91,11 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
     environment = "development"
   }
 
-  # Add cloud_init settings to the virtual machine.
+  # Pass cloud-init configuration as plain YAML using file().
+  # Changing cloud_init replaces the virtual machine.
   cloud_init = {
-    cloud_config   = filebase64("./cloud-init/cloud-config.yml")
-    network_config = filebase64("./cloud-init/network-config.yml")
+    cloud_config   = file("./cloud-init/cloud-config.yml")
+    network_config = file("./cloud-init/network-config.yml")
   }
 }
 
@@ -137,8 +138,8 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
   ]
 
   cloud_init = {
-    cloud_config   = file("../cloud-init/cloud-config.yml")
-    network_config = file("../cloud-init/network-config.yml")
+    cloud_config   = file("./cloud-init/cloud-config.yml")
+    network_config = file("./cloud-init/network-config.yml")
   }
 
   boot_order = [
@@ -198,6 +199,13 @@ Order of the elements in the list is the boot order.
 	List of cloud-init compatible keys :
 	- `cloud_config`
 	- `network_config`
+
+	Both values must contain plain YAML. Use `file(...)` to read configuration files,
+	not `filebase64(...)`: the provider sends these values to the platform unchanged.
+
+	Cloud-init is applied only at creation. Changing this attribute, including replacing
+	`filebase64(...)` with `file(...)` in an existing configuration,
+	plans a replacement of the virtual machine. Review the plan before applying.
 
 	Please note that the virtual machine must have a disk in order to use Cloud-Init.
 	
