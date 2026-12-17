@@ -4,6 +4,7 @@ page_title: "cloudtemple_compute_iaas_opensource_virtual_machine Resource - terr
 subcategory: "Compute"
 description: |-
   Create and manage virtual machines over an Open IaaS infrastructure.
+  CPU and memory must be positive. When numcorespersocket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of numcorespersocket. When a changed resource argument requires replacement, topology is validated on the creation pass so that lifecycle.ignore_changes does not impose the old VM's topology on its replacement. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
   To manage this resource you will need the following roles:
     - compute_iaas_opensource_management
     - compute_iaas_opensource_read
@@ -19,6 +20,8 @@ description: |-
 # cloudtemple_compute_iaas_opensource_virtual_machine (Resource)
 
 Create and manage virtual machines over an Open IaaS infrastructure.
+
+CPU and memory must be positive. When num_cores_per_socket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of num_cores_per_socket. When a changed resource argument requires replacement, topology is validated on the creation pass so that lifecycle.ignore_changes does not impose the old VM's topology on its replacement. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
 
 To manage this resource you will need the following roles:
   - `compute_iaas_opensource_management`
@@ -175,8 +178,8 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
 
 ### Required
 
-- `cpu` (Number) The number of virtual CPUs. Note: Changing this value for a running VM will cause it to be powered off and back on.
-- `memory` (Number) The amount of memory in Bytes. Note: Changing this value for a running VM will cause it to be powered off and back on.
+- `cpu` (Number) The number of virtual CPUs (at least 1). Must be a multiple of num_cores_per_socket when that argument is configured. The backend validates the host capacity limit. Note: Changing this value for a running VM will cause it to be powered off and back on.
+- `memory` (Number) The amount of memory in Bytes (must be greater than 0). Note: Changing this value for a running VM will cause it to be powered off and back on.
 - `name` (String) The name of the virtual machine.
 - `power_state` (String) The desired power state of the virtual machine. Available values are 'on' and 'off'.
 
@@ -209,7 +212,7 @@ Order of the elements in the list is the boot order.
 - `host_id` (String) The host identifier.
 - `marketplace_item_id` (String) The marketplace item identifier to deploy the virtual machine from.
 - `mount_iso` (String) An ISO disk to mount to on the virtual machine DVD Drive.
-- `num_cores_per_socket` (Number) The number of cores per socket. Note: Changing this value for a running VM will cause it to be powered off and back on.
+- `num_cores_per_socket` (Number) The number of cores per socket (at least 1). When configured, must divide cpu evenly. When omitted, the API manages the topology. Note: Changing this value for a running VM will cause it to be powered off and back on.
 - `os_disk` (Block List) The operating system disk of the virtual machine. (see [below for nested schema](#nestedblock--os_disk))
 - `os_network_adapter` (Block List) The network adapters of the virtual machine. (see [below for nested schema](#nestedblock--os_network_adapter))
 - `replication_policy_id` (String) The ID of the replication policy to associate with the virtual machine.

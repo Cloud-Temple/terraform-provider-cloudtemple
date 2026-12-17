@@ -32,5 +32,7 @@
 internal/client 24.8
 # v1.14.0 #565: memory-limit Apply/Refresh/Diff, failure recovery and request
 # tests lock the measured provider coverage at 35.0%. Other packages unchanged.
-internal/provider 35.0
+# v1.14.0 #542: OpenIaaS sizing validation and protocol-shaped plan tests
+# raise the measured provider floor to 35.3%. Other packages unchanged.
+internal/provider 35.3
 internal/provider/helpers 70.9

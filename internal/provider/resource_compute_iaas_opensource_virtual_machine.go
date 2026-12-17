@@ -17,8 +17,12 @@ import (
 )
 
 func resourceOpenIaasVirtualMachine() *schema.Resource {
-	return &schema.Resource{
-		Description: "Create and manage virtual machines over an Open IaaS infrastructure.",
+	r := &schema.Resource{
+		Description: "Create and manage virtual machines over an Open IaaS infrastructure.\n\n" +
+			"CPU and memory must be positive. When num_cores_per_socket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of num_cores_per_socket. " +
+			"When a changed resource argument requires replacement, topology is validated on the creation pass so that lifecycle.ignore_changes does not impose the old VM's topology on its replacement. " +
+			"Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. " +
+			"These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.",
 
 		CreateContext: openIaasVirtualMachineCreate,
 		ReadContext:   openIaasVirtualMachineRead,
@@ -64,21 +68,23 @@ func resourceOpenIaasVirtualMachine() *schema.Resource {
 				RequiredWith:  []string{"marketplace_item_id"},
 			},
 			"cpu": {
-				Type:        schema.TypeInt,
-				Description: "The number of virtual CPUs. Note: Changing this value for a running VM will cause it to be powered off and back on.",
-				Required:    true,
+				Type:         schema.TypeInt,
+				Description:  "The number of virtual CPUs (at least 1). Must be a multiple of num_cores_per_socket when that argument is configured. The backend validates the host capacity limit. Note: Changing this value for a running VM will cause it to be powered off and back on.",
+				Required:     true,
+				ValidateFunc: validation.IntAtLeast(1),
 			},
 			"num_cores_per_socket": {
 				Type:         schema.TypeInt,
-				Description:  "The number of cores per socket. Note: Changing this value for a running VM will cause it to be powered off and back on.",
+				Description:  "The number of cores per socket (at least 1). When configured, must divide cpu evenly. When omitted, the API manages the topology. Note: Changing this value for a running VM will cause it to be powered off and back on.",
 				Optional:     true,
 				Computed:     true,
 				ValidateFunc: validation.IntAtLeast(1),
 			},
 			"memory": {
-				Type:        schema.TypeInt,
-				Description: "The amount of memory in Bytes. Note: Changing this value for a running VM will cause it to be powered off and back on.",
-				Required:    true,
+				Type:         schema.TypeInt,
+				Description:  "The amount of memory in Bytes (must be greater than 0). Note: Changing this value for a running VM will cause it to be powered off and back on.",
+				Required:     true,
+				ValidateFunc: validation.IntAtLeast(1),
 			},
 			"power_state": {
 				Type:         schema.TypeString,
@@ -468,6 +474,8 @@ Order of the elements in the list is the boot order.`,
 			}),
 		),
 	}
+	r.CustomizeDiff = customdiff.All(openIaasSizingDiff(r.Schema), r.CustomizeDiff)
+	return r
 }
 
 // buildOpenIaasCloudInit maps the optional cloud_init schema attribute to the
