@@ -4,7 +4,7 @@ page_title: "cloudtemple_compute_iaas_opensource_virtual_machine Resource - terr
 subcategory: "Compute"
 description: |-
   Create and manage virtual machines over an Open IaaS infrastructure.
-  CPU and memory must be positive. When numcorespersocket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of numcorespersocket. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
+  CPU and memory must be positive. When numcorespersocket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of numcorespersocket. When a changed resource argument requires replacement, topology is validated on the creation pass so that lifecycle.ignore_changes does not impose the old VM's topology on its replacement. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
   To manage this resource you will need the following roles:
     - compute_iaas_opensource_management
     - compute_iaas_opensource_read
@@ -21,7 +21,7 @@ description: |-
 
 Create and manage virtual machines over an Open IaaS infrastructure.
 
-CPU and memory must be positive. When num_cores_per_socket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of num_cores_per_socket. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
+CPU and memory must be positive. When num_cores_per_socket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of num_cores_per_socket. When a changed resource argument requires replacement, topology is validated on the creation pass so that lifecycle.ignore_changes does not impose the old VM's topology on its replacement. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
 
 To manage this resource you will need the following roles:
   - `compute_iaas_opensource_management`

@@ -89,8 +89,12 @@ func TestOpenIaasSizingTopologyPlan(t *testing.T) {
 					}
 					prior = ctyFromJSON(t, ty, old)
 				}
-				_, err := planResource(t, res, prior, config)
-				if tc.wantError {
+				diff, err := planResource(t, res, prior, config)
+				if lifecycle == "replacement" {
+					if err != nil || diff == nil || !diff.RequiresNew() {
+						t.Fatalf("first replacement pass must defer topology validation: diff=%v err=%v", diff, err)
+					}
+				} else if tc.wantError {
 					want := fmt.Sprintf("cpu (%d) must be a multiple of num_cores_per_socket (%d)", tc.cpu, tc.cores)
 					if err == nil || !strings.Contains(err.Error(), want) {
 						t.Fatalf("plan error = %v; want %q", err, want)

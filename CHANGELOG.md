@@ -18,7 +18,7 @@ UPGRADE NOTES :
 
 BUG FIXES :
 
-  * `cloudtemple_compute_iaas_opensource_virtual_machine`: reject nonpositive CPU/memory and incompatible explicit CPU/socket topology during configuration validation and planning. Inherited topology is preserved and does not trigger the plan-time divisibility check (#542).
+  * `cloudtemple_compute_iaas_opensource_virtual_machine`: reject nonpositive CPU/memory and incompatible explicit CPU/socket topology during configuration validation and planning. Inherited topology is preserved and does not trigger the plan-time divisibility check. When a changed resource argument requires replacement, validate topology on the creation pass: `lifecycle.ignore_changes` must not make an intermediate topology inherited from the old VM reject a valid replacement (#542).
 
   * `cloudtemple_object_storage_bucket`: importing an existing bucket now reads it by the imported bucket name instead of the still-empty `name` attribute. Previously import requested the bucket list and failed with `cannot unmarshal array into Go value of type client.Bucket`. Empty bucket names are now rejected before making a read request. The `whitelist` attribute is still not refreshed from the API (#504); importing a custom-access bucket therefore leaves that attribute unset (#552).
   * `cloudtemple_object_storage_bucket`: a failed whitelist update now restores the previous `whitelist` and `access_type` in Terraform state, whether the API request is rejected or the activity wait fails. The next plan proposes the change again instead of incorrectly reporting no changes (#551).

@@ -17,9 +17,10 @@ import (
 )
 
 func resourceOpenIaasVirtualMachine() *schema.Resource {
-	return &schema.Resource{
+	r := &schema.Resource{
 		Description: "Create and manage virtual machines over an Open IaaS infrastructure.\n\n" +
 			"CPU and memory must be positive. When num_cores_per_socket is explicitly configured and both CPU values are known, the plan requires cpu to be a multiple of num_cores_per_socket. " +
+			"When a changed resource argument requires replacement, topology is validated on the creation pass so that lifecycle.ignore_changes does not impose the old VM's topology on its replacement. " +
 			"Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. " +
 			"These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.",
 
@@ -450,7 +451,6 @@ Order of the elements in the list is the boot order.`,
 			},
 		},
 		CustomizeDiff: customdiff.All(
-			openIaasSizingDiff,
 			// Plan-time IPAM collision check. Advisory: it skips unresolved
 			// network ids, and the create/update preconditions remain the gate.
 			func(ctx context.Context, diff *schema.ResourceDiff, meta any) error {
@@ -474,6 +474,8 @@ Order of the elements in the list is the boot order.`,
 			}),
 		),
 	}
+	r.CustomizeDiff = customdiff.All(openIaasSizingDiff(r.Schema), r.CustomizeDiff)
+	return r
 }
 
 // buildOpenIaasCloudInit maps the optional cloud_init schema attribute to the
