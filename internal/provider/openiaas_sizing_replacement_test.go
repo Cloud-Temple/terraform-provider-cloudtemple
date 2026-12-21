@@ -2,7 +2,9 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -74,45 +76,88 @@ func TestOpenIaasSizingIgnoredTopologyReplacement(t *testing.T) {
 // there is no provider configuration, cloud client, or infrastructure I/O.
 // The protocol-shaped tests above always run, even without an installed CLI.
 func TestOpenIaasSizingTerraformCore(t *testing.T) {
-	cli, err := exec.LookPath("terraform")
+	configuredCLI := os.Getenv("TF_ACC_TERRAFORM_PATH")
+	name := configuredCLI
+	if name == "" {
+		name = "terraform"
+	}
+	cli, err := exec.LookPath(name)
 	if err != nil {
-		t.Skip("Terraform CLI is not installed; protocol-shaped regression tests still run")
+		if configuredCLI == "" {
+			t.Skip("Terraform CLI is not installed; protocol-shaped regression tests still run")
+		}
+		t.Fatal(err)
 	}
 	t.Setenv("TF_ACC_TERRAFORM_PATH", cli)
 	t.Setenv("TF_ACC_TERRAFORM_VERSION", "")
+	t.Setenv("TF_CLI_ARGS_plan", "")
+	t.Setenv("CHECKPOINT_DISABLE", "1")
+	versionOutput, err := exec.Command(cli, "version", "-json").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version struct {
+		Version string `json:"terraform_version"`
+	}
+	if err := json.Unmarshal(versionOutput, &version); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Terraform CLI: %s", version.Version)
 	for _, tc := range []struct {
-		name, cores, ignored, wantError, wantCreateCores string
+		name, trigger, ignored  string
+		cpu, cores, priorCores  int
+		wantError, wantCreation bool
 	}{
-		{"explicit replacement", "num_cores_per_socket = 1", "num_cores_per_socket", "", "1"},
-		{"omitted replacement", "", "num_cores_per_socket", "", "null"},
-		{"invalid replacement", "num_cores_per_socket = 4", "num_cores_per_socket", "cpu \\(2\\) must be a multiple of num_cores_per_socket \\(4\\)", "4"},
-		{"ignored replacement trigger", "num_cores_per_socket = 1", "num_cores_per_socket, template_id", "cpu \\(2\\) must be a multiple of num_cores_per_socket \\(4\\)", ""},
+		{name: "explicit template replacement", trigger: "template", cores: 1, wantCreation: true},
+		{name: "omitted template replacement", trigger: "template", wantCreation: true},
+		{name: "invalid declared replacement", trigger: "template", cores: 4, wantError: true},
+		{name: "ignored replacement trigger", trigger: "template", cores: 1, ignored: "num_cores_per_socket, template_id"},
+		{name: "explicit forced replacement", trigger: "replace", cores: 1, wantCreation: true},
+		{name: "omitted forced replacement", trigger: "replace", wantCreation: true},
+		{name: "explicit triggered replacement", trigger: "triggered", cores: 1, wantCreation: true},
+		{name: "omitted triggered replacement", trigger: "triggered", wantCreation: true},
+		// Effective 4/2 is valid, but the original declared 4/3 is not.
+		// This distinguishes original-config validation from adjusted-plan validation.
+		{name: "invalid declared pair despite valid effective pair", cpu: 4, cores: 3, priorCores: 2, wantError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.cpu == 0 {
+				tc.cpu = 2
+			}
+			if tc.priorCores == 0 {
+				tc.priorCores = 4
+			}
+			if tc.ignored == "" {
+				tc.ignored = "num_cores_per_socket"
+			}
 			var mu sync.Mutex
-			var observed []string
+			var observed, checked []string
+			record := func(kind string, raw cty.Value) {
+				value := "null"
+				cores := raw.GetAttr("num_cores_per_socket")
+				if !cores.IsKnown() {
+					value = "unknown"
+				} else if !cores.IsNull() {
+					value = cores.AsBigFloat().String()
+				}
+				mu.Lock()
+				observed = append(observed, fmt.Sprintf("%s cpu=%s cores=%s", kind, raw.GetAttr("cpu").AsBigFloat().String(), value))
+				mu.Unlock()
+			}
 			factory := func() (*schema.Provider, error) {
 				r := resourceOpenIaasVirtualMachine()
+				r.ValidateRawResourceConfigFuncs = append([]schema.ValidateRawResourceConfigFunc{
+					func(_ context.Context, req schema.ValidateResourceConfigFuncRequest, _ *schema.ValidateResourceConfigFuncResponse) {
+						record("validate", req.RawConfig)
+					},
+				}, r.ValidateRawResourceConfigFuncs...)
 				validate := r.CustomizeDiff
 				r.CustomizeDiff = func(ctx context.Context, d *schema.ResourceDiff, meta interface{}) error {
-					if d.Get("cpu").(int) == 2 {
-						cores := d.GetRawConfig().GetAttr("num_cores_per_socket")
-						value := "null"
-						if !cores.IsKnown() {
-							value = "unknown"
-						} else if !cores.IsNull() {
-							value = cores.AsBigFloat().String()
-						}
-						mu.Lock()
-						observed = append(observed, fmt.Sprintf("existing=%t cores=%s", d.Id() != "", value))
-						mu.Unlock()
-					}
+					record(fmt.Sprintf("plan existing=%t", d.Id() != ""), d.GetRawConfig())
 					return validate(ctx, d, meta)
 				}
 				r.CreateContext = func(_ context.Context, d *schema.ResourceData, _ interface{}) diag.Diagnostics {
 					d.SetId("vm-sizing-test")
-					// Materialize computed collections so the fake initial apply
-					// converges before testing the replacement plan.
 					for name, attr := range r.Schema {
 						if attr.Computed {
 							if err := d.Set(name, d.Get(name)); err != nil {
@@ -132,49 +177,93 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 					"cloudtemple_compute_iaas_opensource_virtual_machine": r,
 				}}, nil
 			}
-			config := func(template string, cpu int, cores, ignored string) string {
-				return fmt.Sprintf(`resource "cloudtemple_compute_iaas_opensource_virtual_machine" "test" {
+			config := func(initial bool) string {
+				template := "11111111-1111-4111-8111-111111111111"
+				cpu, cores, rotate := tc.cpu, tc.cores, 1
+				if initial {
+					cpu, cores, rotate = 4, tc.priorCores, 0
+				} else if tc.trigger == "template" {
+					template = "22222222-2222-4222-8222-222222222222"
+				}
+				coreConfig, extra, trigger := "", "", ""
+				if cores != 0 {
+					coreConfig = fmt.Sprintf("num_cores_per_socket = %d", cores)
+				}
+				if tc.trigger == "triggered" {
+					extra = fmt.Sprintf("resource \"terraform_data\" \"rotate\" { input = %d }\n", rotate)
+					trigger = "replace_triggered_by = [terraform_data.rotate]"
+				}
+				return extra + fmt.Sprintf(`resource "cloudtemple_compute_iaas_opensource_virtual_machine" "test" {
   name = "sizing-test"
   template_id = %q
   cpu = %d
   memory = 1024
   power_state = "off"
   %s
-  lifecycle { ignore_changes = [%s] }
-}`, template, cpu, cores, ignored)
-			}
-			step := resource.TestStep{
-				Config:   config("22222222-2222-4222-8222-222222222222", 2, tc.cores, tc.ignored),
-				PlanOnly: true, ExpectNonEmptyPlan: true,
-			}
-			if tc.wantError != "" {
-				step.ExpectError = regexp.MustCompile(tc.wantError)
+  lifecycle {
+    ignore_changes = [%s]
+    %s
+  }
+}`, template, cpu, coreConfig, tc.ignored, trigger)
 			}
 			const address = "cloudtemple_compute_iaas_opensource_virtual_machine.test"
+			step := resource.TestStep{
+				Config: config(false), PlanOnly: true, ExpectNonEmptyPlan: !tc.wantError,
+				PreConfig: func() {
+					mu.Lock()
+					observed = nil
+					mu.Unlock()
+					if tc.trigger == "replace" {
+						t.Setenv("TF_CLI_ARGS_plan", "-replace="+address)
+					}
+				},
+			}
+			if tc.wantError {
+				step.ExpectError = regexp.MustCompile(regexp.QuoteMeta(fmt.Sprintf("cpu (%d) must be a multiple of num_cores_per_socket (%d)", tc.cpu, tc.cores)))
+			}
 			resource.UnitTest(t, resource.TestCase{
 				ProviderFactories: map[string]func() (*schema.Provider, error){"cloudtemple": factory},
 				Steps: []resource.TestStep{
-					{Config: config("11111111-1111-4111-8111-111111111111", 4, "num_cores_per_socket = 4", tc.ignored),
-						Check: resource.ComposeTestCheckFunc(
-							resource.TestCheckResourceAttr(address, "cpu", "4"),
-							resource.TestCheckResourceAttr(address, "num_cores_per_socket", "4"),
-							resource.TestCheckResourceAttr(address, "id", "vm-sizing-test"),
-						)},
+					{Config: config(true), Check: resource.ComposeTestCheckFunc(
+						resource.TestCheckResourceAttr(address, "cpu", "4"),
+						resource.TestCheckResourceAttr(address, "num_cores_per_socket", fmt.Sprint(tc.priorCores)),
+						resource.TestCheckResourceAttr(address, "id", "vm-sizing-test"),
+					)},
 					step,
+					// Capture only the tested step and reset plan flags BEFORE SDK cleanup.
+					{Config: config(true), PlanOnly: true, PreConfig: func() {
+						mu.Lock()
+						checked = append([]string(nil), observed...)
+						mu.Unlock()
+						t.Setenv("TF_CLI_ARGS_plan", "")
+					}},
 				},
 			})
-			mu.Lock()
-			defer mu.Unlock()
-			calls := strings.Join(observed, "\n")
-			first := strings.Index(calls, "existing=true cores=4")
-			if first < 0 {
-				t.Fatalf("Core never passed the ignored prior topology in raw configuration: %s", calls)
+			calls := strings.Join(checked, "\n")
+			originalCores := "null"
+			if tc.cores != 0 {
+				originalCores = fmt.Sprint(tc.cores)
 			}
-			if tc.wantCreateCores != "" {
-				second := strings.Index(calls, "existing=false cores="+tc.wantCreateCores)
-				if second <= first {
-					t.Fatalf("Core did not replan creation with original configuration after the intermediate pass: %s", calls)
+			validation := strings.Index(calls, fmt.Sprintf("validate cpu=%d cores=%s", tc.cpu, originalCores))
+			if validation < 0 {
+				t.Fatalf("Core never validated original configuration: %s", calls)
+			}
+			if tc.wantError {
+				if strings.Contains(calls, "plan existing=") {
+					t.Fatalf("invalid declared configuration reached planning: %s", calls)
 				}
+				return
+			}
+			first := strings.Index(calls, fmt.Sprintf("plan existing=true cpu=%d cores=%d", tc.cpu, tc.priorCores))
+			if first <= validation {
+				t.Fatalf("Core did not plan adjusted configuration after validation: %s", calls)
+			}
+			second := strings.Index(calls, fmt.Sprintf("plan existing=false cpu=%d cores=%s", tc.cpu, originalCores))
+			if tc.wantCreation && second <= first {
+				t.Fatalf("target VM was not replanned for replacement creation: %s", calls)
+			}
+			if !tc.wantCreation && second >= 0 {
+				t.Fatalf("in-place update unexpectedly replanned as creation: %s", calls)
 			}
 		})
 	}

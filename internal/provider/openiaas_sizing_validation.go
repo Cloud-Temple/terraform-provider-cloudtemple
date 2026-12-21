@@ -3,41 +3,64 @@ package provider
 import (
 	"context"
 	"fmt"
+	"math/big"
 
+	"github.com/hashicorp/go-cty/cty"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
-// openIaasSizingDiff validates explicit topology without turning an inherited
-// Optional+Computed value into configuration intent. Dynamic host limits and
-// omitted/unknown topology remain the backend's responsibility (#542).
-func openIaasSizingDiff(attributes map[string]*schema.Schema) schema.CustomizeDiffFunc {
-	return func(_ context.Context, d *schema.ResourceDiff, _ interface{}) error {
-		// Core applies ignore_changes to both config and plan on the first
-		// replacement pass, including GetRawConfig. That intermediate topology
-		// can be invalid even when the replacement is valid. Defer to Core's
-		// creation pass (empty ID), where the original configuration is restored.
-		if d.Id() != "" {
-			for name, attr := range attributes {
-				if attr.ForceNew && d.HasChange(name) {
-					return nil
-				}
-			}
-		}
-		raw := d.GetRawConfig()
-		if raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute("num_cores_per_socket") {
-			return nil
-		}
-		coresConfig := raw.GetAttr("num_cores_per_socket")
-		if coresConfig.IsNull() || !coresConfig.IsKnown() || !d.NewValueKnown("cpu") || !d.NewValueKnown("num_cores_per_socket") {
-			return nil
-		}
-		cpu := d.Get("cpu").(int)
-		cores := d.Get("num_cores_per_socket").(int)
-		// Individual schema validators own the minima. Keep this hook safe when
-		// invoked independently of configuration validation, including cores == 0.
-		if cpu > 0 && cores > 0 && cpu%cores != 0 {
-			return fmt.Errorf("cpu (%d) must be a multiple of num_cores_per_socket (%d)", cpu, cores)
-		}
+// ValidateResourceTypeConfig receives the declared configuration before Core
+// applies ignore_changes. ResourceDiff.GetRawConfig does not have that guarantee.
+func validateOpenIaasSizingConfig(_ context.Context, req schema.ValidateResourceConfigFuncRequest, resp *schema.ValidateResourceConfigFuncResponse) {
+	resp.Diagnostics = append(resp.Diagnostics, diag.FromErr(openIaasSizingConfigError(req.RawConfig))...)
+}
+
+func openIaasSizingConfigError(raw cty.Value) error {
+	if raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() {
 		return nil
 	}
+	values := [2]int{}
+	for i, name := range []string{"cpu", "num_cores_per_socket"} {
+		if !raw.Type().HasAttribute(name) {
+			return nil
+		}
+		v := raw.GetAttr(name)
+		if v.IsNull() || !v.IsKnown() || !v.Type().Equals(cty.Number) {
+			return nil
+		}
+		n, accuracy := v.AsBigFloat().Int64()
+		// Schema validation owns fractional/out-of-range integers and minima.
+		// Do not truncate numbers or narrow them to a platform int unchecked.
+		if accuracy != big.Exact || int64(int(n)) != n {
+			return nil
+		}
+		values[i] = int(n)
+	}
+	return openIaasTopologyError(values[0], values[1])
+}
+
+func openIaasTopologyError(cpu, cores int) error {
+	if cpu > 0 && cores > 0 && cpu%cores != 0 {
+		return fmt.Errorf("cpu (%d) must be a multiple of num_cores_per_socket (%d)", cpu, cores)
+	}
+	return nil
+}
+
+// Existing-ID plans may be intermediate replacement plans even without a
+// ForceNew change (-replace and replace_triggered_by are Core decisions). Their
+// effective topology cannot safely be rejected here. Validate resolved creation
+// inputs only; effective update topology remains authoritative at the API.
+func openIaasSizingDiff(_ context.Context, d *schema.ResourceDiff, _ interface{}) error {
+	if d.Id() != "" {
+		return nil
+	}
+	raw := d.GetRawConfig()
+	if raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute("num_cores_per_socket") {
+		return nil
+	}
+	if raw.GetAttr("num_cores_per_socket").IsNull() || !d.NewValueKnown("cpu") || !d.NewValueKnown("num_cores_per_socket") {
+		return nil
+	}
+	return openIaasTopologyError(d.Get("cpu").(int), d.Get("num_cores_per_socket").(int))
 }

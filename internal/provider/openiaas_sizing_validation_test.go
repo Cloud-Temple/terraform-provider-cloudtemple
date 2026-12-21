@@ -94,7 +94,7 @@ func TestOpenIaasSizingTopologyPlan(t *testing.T) {
 					if err != nil || diff == nil || !diff.RequiresNew() {
 						t.Fatalf("first replacement pass must defer topology validation: diff=%v err=%v", diff, err)
 					}
-				} else if tc.wantError {
+				} else if tc.wantError && lifecycle != "update" {
 					want := fmt.Sprintf("cpu (%d) must be a multiple of num_cores_per_socket (%d)", tc.cpu, tc.cores)
 					if err == nil || !strings.Contains(err.Error(), want) {
 						t.Fatalf("plan error = %v; want %q", err, want)
@@ -107,7 +107,9 @@ func TestOpenIaasSizingTopologyPlan(t *testing.T) {
 	}
 }
 
-func TestOpenIaasSizingTopologyUnchangedInvalidPlan(t *testing.T) {
+// Existing-ID plans can be Core-requested replacements, so even unchanged
+// invalid pairs are validated at the original-config RPC, not in SimpleDiff.
+func TestOpenIaasSizingTopologyExistingPlanDefers(t *testing.T) {
 	res := resourceOpenIaasVirtualMachine()
 	ty := res.CoreConfigSchema().ImpliedType()
 	doc := openIaasSizingConfig()
@@ -115,8 +117,7 @@ func TestOpenIaasSizingTopologyUnchangedInvalidPlan(t *testing.T) {
 	config := ctyFromJSON(t, ty, doc)
 	doc["id"] = "vm-sizing-test"
 	prior := ctyFromJSON(t, ty, doc)
-	_, err := planResource(t, res, prior, config)
-	if err == nil || !strings.Contains(err.Error(), "cpu (3) must be a multiple of num_cores_per_socket (2)") {
-		t.Fatalf("unchanged explicit invalid topology must fail: %v", err)
+	if _, err := planResource(t, res, prior, config); err != nil {
+		t.Fatalf("existing-ID plan must defer effective topology checks: %v", err)
 	}
 }

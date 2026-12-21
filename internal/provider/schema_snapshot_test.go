@@ -21,7 +21,8 @@ package provider
 // plan-constraint lists ConflictsWith/ExactlyOneOf/AtLeastOneOf/RequiredWith,
 // and the explicit Elem kind (nil / value_type:<T> / a recursed resource).
 // Per resource/datasource it also captures SchemaVersion, each StateUpgrader's
-// Version plus a stable cty type representation, and has_customize_diff.
+// Version plus a stable cty type representation, has_customize_diff, and
+// has_validate_raw_resource_config_funcs.
 //
 // What it deliberately does NOT capture: Description and other human-text/doc
 // fields (doc churn, not contract), and any func body, pointer or address. A
@@ -139,10 +140,11 @@ type stateUpgraderSnapshot struct {
 // resourceSnapshot is the stable projection of a *schema.Resource (used for both
 // resources and datasources).
 type resourceSnapshot struct {
-	SchemaVersion    int                          `json:"schema_version,omitempty"`
-	HasCustomizeDiff bool                         `json:"has_customize_diff,omitempty"`
-	StateUpgraders   []stateUpgraderSnapshot      `json:"state_upgraders,omitempty"`
-	Schema           map[string]attributeSnapshot `json:"schema"`
+	HasValidateRawResourceConfigFuncs bool                         `json:"has_validate_raw_resource_config_funcs,omitempty"`
+	SchemaVersion                     int                          `json:"schema_version,omitempty"`
+	HasCustomizeDiff                  bool                         `json:"has_customize_diff,omitempty"`
+	StateUpgraders                    []stateUpgraderSnapshot      `json:"state_upgraders,omitempty"`
+	Schema                            map[string]attributeSnapshot `json:"schema"`
 }
 
 // providerSnapshot is the whole serialized contract.
@@ -229,9 +231,10 @@ func serializeSchemaMap(m map[string]*schema.Schema) map[string]attributeSnapsho
 
 func serializeResource(r *schema.Resource) resourceSnapshot {
 	rs := resourceSnapshot{
-		SchemaVersion:    r.SchemaVersion,
-		HasCustomizeDiff: r.CustomizeDiff != nil,
-		Schema:           serializeSchemaMap(r.Schema),
+		HasValidateRawResourceConfigFuncs: len(r.ValidateRawResourceConfigFuncs) > 0,
+		SchemaVersion:                     r.SchemaVersion,
+		HasCustomizeDiff:                  r.CustomizeDiff != nil,
+		Schema:                            serializeSchemaMap(r.Schema),
 	}
 	for _, su := range r.StateUpgraders {
 		rs.StateUpgraders = append(rs.StateUpgraders, stateUpgraderSnapshot{

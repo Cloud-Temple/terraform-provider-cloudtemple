@@ -328,6 +328,7 @@
       }
     },
     "cloudtemple_compute_iaas_opensource_virtual_machine": {
+      "has_validate_raw_resource_config_funcs": true,
       "has_customize_diff": true,
       "schema": {
         "addresses": {
