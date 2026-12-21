@@ -1774,6 +1774,7 @@
       }
     },
     "cloudtemple_object_storage_bucket": {
+      "has_validate_raw_resource_config_funcs": true,
       "has_customize_diff": true,
       "schema": {
         "access_type": {

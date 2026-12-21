@@ -37,5 +37,6 @@ internal/client 24.8
 # v1.14.0 #542: original-config RPC and resolved-creation validation tests
 # raise the provider floor to 35.4%, including without the optional CLI test.
 # v1.14.0 #568: bucket consent create, refresh, update and rollback tests.
-internal/provider 35.9
+# v1.14.0 #568: credential-free bucket transition plans, also without Terraform CLI.
+internal/provider 36.0
 internal/provider/helpers 70.9

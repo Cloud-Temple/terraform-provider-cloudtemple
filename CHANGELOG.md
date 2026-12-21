@@ -4,7 +4,7 @@
 
 FEATURES :
 
-  * `cloudtemple_object_storage_bucket` now supports optional `console_access` and `vmi_access` consents. Refresh and import read both values. Changing a custom whitelist preserves consents granted outside Terraform. Switching to public access withdraws Console access and preserves VMI access (#568).
+  * `cloudtemple_object_storage_bucket` now supports optional `console_access` and `vmi_access` consents. Refresh and import read both values. Changing a custom whitelist preserves consents granted outside Terraform. Switching to public access withdraws Console access and preserves VMI access, including when Terraform resolves the access type during apply. An inherited Console grant no longer blocks this transition under `ignore_changes` (#568).
   * `cloudtemple_compute_virtual_machine`: add `memory_limit` in bytes, with `-1` for unlimited memory. The setting is applied during provisioning and updated in place; refresh and import read the platform limit. Omitting it preserves the existing limit, including on unrelated updates. An omitted `memory_reservation` is also preserved instead of being sent as zero. Finite limits must be positive whole MiB and at least the effective reservation. APIs that omit limit metadata remain compatible for previously unmanaged limits; managing the setting requires readable limit metadata (#565).
 
 UPGRADE NOTES :

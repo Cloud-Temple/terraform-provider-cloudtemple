@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 
@@ -13,6 +14,21 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
 
+var errPublicConsoleAccess = errors.New("console_access cannot be true when access_type is 'public'")
+
+// Core validates the original declaration before applying ignore_changes,
+// including when expressions become known during apply. CustomizeDiff sees
+// the lifecycle-adjusted configuration and cannot tell these cases apart.
+func validateBucketAccess(_ context.Context, req schema.ValidateResourceConfigFuncRequest, resp *schema.ValidateResourceConfigFuncResponse) {
+	raw := req.RawConfig
+	if raw.IsNull() || !raw.IsKnown() {
+		return
+	}
+	if raw.GetAttr("access_type").RawEquals(cty.StringVal("public")) && raw.GetAttr("console_access").RawEquals(cty.True) {
+		resp.Diagnostics = append(resp.Diagnostics, diag.FromErr(errPublicConsoleAccess)...)
+	}
+}
+
 func resourceBucket() *schema.Resource {
 	return &schema.Resource{
 		Description: "Create and manage object storage buckets.\n\n" +
@@ -21,10 +37,11 @@ func resourceBucket() *schema.Resource {
 			"Omitting a consent leaves it under platform control. Before sending a new whitelist, the provider reads and preserves any unmanaged consents because the API would otherwise infer them from the client IP ranges. " +
 			"If the provider cannot read a consent it needs to preserve, it stops before changing the whitelist.",
 
-		CreateContext: objectStorageBucketCreate,
-		ReadContext:   objectStorageBucketRead,
-		UpdateContext: objectStorageBucketUpdate,
-		DeleteContext: objectStorageBucketDelete,
+		ValidateRawResourceConfigFuncs: []schema.ValidateRawResourceConfigFunc{validateBucketAccess},
+		CreateContext:                  objectStorageBucketCreate,
+		ReadContext:                    objectStorageBucketRead,
+		UpdateContext:                  objectStorageBucketUpdate,
+		DeleteContext:                  objectStorageBucketDelete,
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
@@ -51,7 +68,7 @@ func resourceBucket() *schema.Resource {
 				Type:        schema.TypeBool,
 				Optional:    true,
 				Computed:    true,
-				Description: "Grant (`true`) or revoke (`false`) Cloud Temple Console access for a `private` or `custom` bucket. Switching to `public` automatically revokes Console access. Omit this argument to follow the platform setting.",
+				Description: "Grant (`true`) or revoke (`false`) Cloud Temple Console access for a `private` or `custom` bucket. Switching to `public` automatically revokes Console access. Omit this argument to follow the platform setting. If another resource reads this value, avoid `ignore_changes` on it. Terraform can pass the previous value to that resource during a switch to `public`.",
 			},
 			"vmi_access": {
 				Type:        schema.TypeBool,
@@ -167,14 +184,27 @@ func resourceBucket() *schema.Resource {
 				return fmt.Errorf("whitelist is required when access_type is 'custom'")
 			}
 
-			if accessType == "public" && diff.NewValueKnown("access_type") && diff.Get("console_access").(bool) {
-				flag := bucketConsentAttribute(diff.GetRawConfig(), "console_access")
-				if flag.IsNull() {
-					// The API withdraws a previously granted unmanaged consent.
+			// A prior grant can be carried into the plan by Optional+Computed
+			// or ignore_changes, even on the first plan of a replacement.
+			old, next := diff.GetChange("console_access")
+			if next != true || !diff.NewValueKnown("console_access") {
+				return nil
+			}
+			if !diff.NewValueKnown("access_type") {
+				if old == true {
+					// Public would revoke it. Do not promise true to consumers.
+					return diff.SetNewComputed("console_access")
+				}
+				return nil
+			}
+			if accessType == "public" {
+				if old == true {
 					return diff.SetNew("console_access", false)
 				}
-				if flag.IsKnown() && diff.NewValueKnown("console_access") {
-					return fmt.Errorf("console_access cannot be true when access_type is 'public'")
+				// An existing ID can also be an intermediate replacement
+				// with access_type ignored. Check the final create or write.
+				if diff.Id() == "" {
+					return errPublicConsoleAccess
 				}
 			}
 			return nil
@@ -432,8 +462,10 @@ func configuredBucketAccess(d *schema.ResourceData) (*client.UpdateWhitelistRequ
 			req.VMIAccess = &value
 		} else if req.AccessType != "public" {
 			req.ConsoleAccess = &value
-		} else if value {
-			return nil, fmt.Errorf("console_access cannot be true when access_type is 'public'")
+		} else if flag.True() {
+			// Public withdraws inherited consent. Check the actual declaration
+			// even if the plan has already normalized the flag to false.
+			return nil, errPublicConsoleAccess
 		}
 	}
 	return req, nil

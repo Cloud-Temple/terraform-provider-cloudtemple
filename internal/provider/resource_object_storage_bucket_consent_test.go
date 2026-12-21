@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
@@ -143,6 +144,59 @@ func TestObjectStorageBucketConsentPublicConflict(t *testing.T) {
 	})
 	if _, diags := r.Apply(context.Background(), state, diff, c); !diags.HasError() || !strings.Contains(fmt.Sprint(diags), "console_access") {
 		t.Fatalf("expected console_access conflict at apply, got %v", diags)
+	}
+}
+
+// Keep the plan contract covered even on hosts without a Terraform CLI.
+func TestObjectStorageBucketConsentTransition(t *testing.T) {
+	r := resourceBucket()
+	ty := r.CoreConfigSchema().ImpliedType()
+	prior := ctyFromJSON(t, ty, map[string]any{
+		"id": "bucket-1", "name": "bucket-1", "access_type": "private", "console_access": true,
+	})
+	cfg := ctyFromJSON(t, ty, map[string]any{"name": "bucket-1", "access_type": "public"}).AsValueMap()
+	for _, flag := range []cty.Value{cty.NullVal(cty.Bool), cty.False, cty.True, cty.UnknownVal(cty.Bool)} {
+		cfg["console_access"] = flag
+		req := schema.ValidateResourceConfigFuncRequest{RawConfig: cty.ObjectVal(cfg)}
+		var resp schema.ValidateResourceConfigFuncResponse
+		for _, validate := range r.ValidateRawResourceConfigFuncs {
+			validate(context.Background(), req, &resp)
+		}
+		if resp.Diagnostics.HasError() != flag.RawEquals(cty.True) {
+			t.Fatalf("public with %s: unexpected diagnostics %v", flag.GoString(), resp.Diagnostics)
+		}
+	}
+
+	// Core may carry the old grant into configuration under ignore_changes.
+	// An unresolved access type can still withdraw it, even in that case.
+	for _, flag := range []cty.Value{cty.NullVal(cty.Bool), cty.True} {
+		cfg["console_access"] = flag
+		for _, mode := range []cty.Value{cty.UnknownVal(cty.String), cty.StringVal("public")} {
+			cfg["access_type"] = mode
+			diff, err := planResource(t, r, prior, cty.ObjectVal(cfg))
+			if err != nil || diff == nil || diff.RequiresNew() {
+				t.Fatalf("expected in-place change: diff=%v err=%v", diff, err)
+			}
+			change := diff.Attributes["console_access"]
+			if change == nil || change.NewComputed != !mode.IsKnown() || (mode.IsKnown() && change.New != "false") {
+				t.Fatalf("mode=%s flag=%s: unexpected Console plan %+v", mode.GoString(), flag.GoString(), change)
+			}
+		}
+	}
+
+	// A resolved explicit grant must be rejected even if the effective plan
+	// already cleared the inherited grant. No write should reach the API.
+	state, err := r.ShimInstanceStateFromValue(prior)
+	if err != nil {
+		t.Fatal(err)
+	}
+	diff := bucketConsentPlan(t, r, state, map[string]any{"name": "bucket-1", "access_type": "public"})
+	diff.RawConfig = ctyFromJSON(t, ty, map[string]any{"name": "bucket-1", "access_type": "public", "console_access": true})
+	c := newBucketReadTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+		t.Fatalf("unexpected request %s %s", req.Method, req.URL.Path)
+	})
+	if _, diags := r.Apply(context.Background(), state, diff, c); !diags.HasError() || !strings.Contains(fmt.Sprint(diags), "console_access cannot be true") {
+		t.Fatalf("expected resolved grant to fail, got %v", diags)
 	}
 }
 
