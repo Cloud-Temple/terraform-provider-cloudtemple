@@ -97,8 +97,8 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
   # Pass cloud-init configuration as plain YAML using file().
   # Changing cloud_init replaces the virtual machine.
   cloud_init = {
-    cloud_config   = file("./cloud-init/cloud-config.yml")
-    network_config = file("./cloud-init/network-config.yml")
+    cloud_config   = file("${path.module}/cloud-init/cloud-config.yml")
+    network_config = file("${path.module}/cloud-init/network-config.yml")
   }
 }
 
@@ -141,8 +141,8 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
   ]
 
   cloud_init = {
-    cloud_config   = file("./cloud-init/cloud-config.yml")
-    network_config = file("./cloud-init/network-config.yml")
+    cloud_config   = file("${path.module}/cloud-init/cloud-config.yml")
+    network_config = file("${path.module}/cloud-init/network-config.yml")
   }
 
   boot_order = [
@@ -208,7 +208,12 @@ Order of the elements in the list is the boot order.
 
 	Cloud-init is applied only at creation. Changing this attribute, including replacing
 	`filebase64(...)` with `file(...)` in an existing configuration,
-	plans a replacement of the virtual machine. Review the plan before applying.
+	plans a replacement of the virtual machine; it does not update the existing guest in place.
+	To avoid replacement for this change, leave the current value unchanged or add
+	`lifecycle { ignore_changes = [cloud_init] }` to the resource.
+	Ignoring changes preserves the existing guest configuration; it does not apply the corrected
+	YAML to that guest. Terraform still uses the declared value when creating a new VM,
+	including a replacement triggered by another change. Review the plan before applying.
 
 	Please note that the virtual machine must have a disk in order to use Cloud-Init.
 	
