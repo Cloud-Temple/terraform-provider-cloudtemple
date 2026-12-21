@@ -8,6 +8,8 @@ FEATURES :
 
 UPGRADE NOTES :
 
+  * `cloudtemple_compute_iaas_opensource_virtual_machine`: `cpu` and `memory` must now be at least 1, and known, explicitly declared `cpu` and `num_cores_per_socket` values must be divisible (cores are already constrained to at least 1). Declared pairs are validated before `lifecycle.ignore_changes`, including unchanged configurations and unrelated updates; resolved creation pairs are also checked. Effective existing-VM topology, including values adjusted by `ignore_changes`, remains an authoritative backend check, as do omitted/unknown topology and the enabled-pool host capacity limit. Deferred rejection can occur after earlier apply actions, including replication-policy changes or powering off the VM; power restoration is best effort. No field-shape, API payload, or state-migration change is introduced (#542).
+
   * `cloudtemple_public_cloud_vm_snapshot`: documents `public_cloud_vm_instances_snapshot` as an alternative to `public_cloud_vm_instances_management` for creating and deleting snapshots without granting full VM management. Either write role can be used; `public_cloud_vm_instances_read` and `activity_read` remain required. Existing tokens and configurations remain valid, and no configuration change is required (#554).
 
   * `cloudtemple_compute_virtual_machine`: omitting `memory_reservation` now preserves the platform reservation during sizing updates. Set `memory_reservation = 0` explicitly to clear a reservation (#565).
@@ -15,6 +17,8 @@ UPGRADE NOTES :
   * **`cloudtemple_compute_virtual_machine` — Windows administrator password:** `customize.windows_config.password` is now required and validated at plan time. Configurations with an omitted or noncompliant password now fail `terraform plan`, including unchanged existing configurations. Supply at least 8 characters from at least 3 of the 5 documented character categories, without `administrator` or `administrateur` (case-insensitive). A template's stricter local password policy may still reject an API-compliant password. The domain-join account's `domain.admin_password` is unaffected. No state migration or VM replacement is introduced (#562).
 
 BUG FIXES :
+
+  * `cloudtemple_compute_iaas_opensource_virtual_machine`: reject nonpositive CPU/memory and incompatible declared CPU/socket topology during configuration validation, before `lifecycle.ignore_changes`. Validate resolved topology on creation passes only: existing-ID plans may be intermediate replacements decided by Terraform Core via `-replace` or `replace_triggered_by`, even without a schema `ForceNew` change. This prevents inherited intermediate topology from rejecting valid replacements; effective in-place topology remains checked by the API (#542).
 
   * `cloudtemple_object_storage_bucket`: importing an existing bucket now reads it by the imported bucket name instead of the still-empty `name` attribute. Previously import requested the bucket list and failed with `cannot unmarshal array into Go value of type client.Bucket`. Empty bucket names are now rejected before making a read request. The `whitelist` attribute is still not refreshed from the API (#504); importing a custom-access bucket therefore leaves that attribute unset (#552).
   * `cloudtemple_object_storage_bucket`: a failed whitelist update now restores the previous `whitelist` and `access_type` in Terraform state, whether the API request is rejected or the activity wait fails. The next plan proposes the change again instead of incorrectly reporting no changes (#551).

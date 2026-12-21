@@ -99,6 +99,28 @@ jobs:
         # GitHub ubuntu runners.
         ./scripts/coverage_ratchet.sh
 
+  sizing-core:
+    name: OpenIaaS sizing / Terraform ${{ matrix.terraform }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        terraform: ['1.5.7', '1.16.4']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ matrix.terraform }}
+          terraform_wrapper: false
+      - name: Run real Core sizing regressions without infrastructure access
+        run: |
+          terraform version
+          go test ./internal/provider -run '^TestOpenIaasSizingTerraformCore$' -count=1 -v
+
   generate:
     runs-on: ubuntu-latest
     steps:

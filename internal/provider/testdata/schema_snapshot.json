@@ -328,6 +328,7 @@
       }
     },
     "cloudtemple_compute_iaas_opensource_virtual_machine": {
+      "has_validate_raw_resource_config_funcs": true,
       "has_customize_diff": true,
       "schema": {
         "addresses": {
@@ -388,6 +389,7 @@
         "cpu": {
           "type": "TypeInt",
           "required": true,
+          "has_validate_func": true,
           "elem_kind": "nil"
         },
         "dvd_drive": {
@@ -460,6 +462,7 @@
         "memory": {
           "type": "TypeInt",
           "required": true,
+          "has_validate_func": true,
           "elem_kind": "nil"
         },
         "mount_iso": {
