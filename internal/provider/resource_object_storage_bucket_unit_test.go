@@ -59,7 +59,7 @@ func TestObjectStorageBucketImport(t *testing.T) {
 				case "/storage/object/v1/buckets/my-bucket":
 					// The API's database UUID differs from the bucket name used
 					// as the Terraform identity and in endpoint paths.
-					_, _ = fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789abc","name":"my-bucket","namespace":"tenant-ns","accessType":%q,"versioning":%q,"endpoint":"https://objects.example.test/my-bucket","totalObjects":3,"tags":[{"key":"env","value":"test"}]}`, tc.accessType, tc.versioning)
+					_, _ = fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789abc","name":"my-bucket","namespace":"tenant-ns","consoleAccess":true,"vmiAccess":false,"accessType":%q,"versioning":%q,"endpoint":"https://objects.example.test/my-bucket","totalObjects":3,"tags":[{"key":"env","value":"test"}]}`, tc.accessType, tc.versioning)
 				case "/storage/object/v1/buckets/my-bucket/storage_accounts":
 					_, _ = w.Write([]byte(`[{"id":"account-id","name":"account-1","role":"READ"}]`))
 				case "/storage/object/v1/buckets/":
@@ -84,6 +84,7 @@ func TestObjectStorageBucketImport(t *testing.T) {
 			}
 			for key, want := range map[string]interface{}{
 				"name": "my-bucket", "access_type": tc.accessType, "versioning": tc.versioning,
+				"console_access": true, "vmi_access": false,
 				"namespace": "tenant-ns", "endpoint": "https://objects.example.test/my-bucket", "total_objects": 3,
 				"tags.0.key": "env", "tags.0.value": "test",
 			} {

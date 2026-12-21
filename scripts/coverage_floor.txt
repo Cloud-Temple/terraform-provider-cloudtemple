@@ -36,5 +36,6 @@ internal/client 24.8
 # raise the measured provider floor to 35.3%. Other packages unchanged.
 # v1.14.0 #542: original-config RPC and resolved-creation validation tests
 # raise the provider floor to 35.4%, including without the optional CLI test.
-internal/provider 35.4
+# v1.14.0 #568: bucket consent create, refresh, update and rollback tests.
+internal/provider 35.9
 internal/provider/helpers 70.9

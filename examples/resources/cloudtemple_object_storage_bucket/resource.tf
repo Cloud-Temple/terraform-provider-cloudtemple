@@ -10,10 +10,12 @@ resource "cloudtemple_object_storage_bucket" "public" {
   access_type = "public"
 }
 
-# Create a custom access bucket with whitelist
+# Allow Console access, revoke VMI access and list only client ranges
 resource "cloudtemple_object_storage_bucket" "custom" {
-  name        = "my-custom-bucket"
-  access_type = "custom"
+  name           = "my-custom-bucket"
+  access_type    = "custom"
+  console_access = true
+  vmi_access     = false
   whitelist = [
     "10.0.0.0/8",
     "192.168.1.0/24"

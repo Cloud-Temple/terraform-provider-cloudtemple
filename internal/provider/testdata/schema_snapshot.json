@@ -1799,6 +1799,12 @@
             }
           }
         },
+        "console_access": {
+          "type": "TypeBool",
+          "optional": true,
+          "computed": true,
+          "elem_kind": "nil"
+        },
         "endpoint": {
           "type": "TypeString",
           "computed": true,
@@ -1873,6 +1879,12 @@
           "optional": true,
           "computed": true,
           "has_validate_func": true,
+          "elem_kind": "nil"
+        },
+        "vmi_access": {
+          "type": "TypeBool",
+          "optional": true,
+          "computed": true,
           "elem_kind": "nil"
         },
         "whitelist": {
