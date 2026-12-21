@@ -198,6 +198,19 @@ Order of the elements in the list is the boot order.`,
 	- ` + "`cloud_config`" + `
 	- ` + "`network_config`" + `
 
+	When using cloud-init, provide ` + "`cloud_config`" + `. ` + "`network_config`" + ` is optional.
+	Pass each configured value as plain YAML. Use ` + "`file(...)`" + ` to read configuration files,
+	not ` + "`filebase64(...)`" + `: the provider sends these values to the platform unchanged.
+
+	Cloud-init is applied only at creation. Changing this attribute, including replacing
+	` + "`filebase64(...)`" + ` with ` + "`file(...)`" + ` in an existing configuration,
+	plans a replacement of the virtual machine; it does not update the existing guest in place.
+	To avoid replacement for this change, leave the current value unchanged or add
+	` + "`lifecycle { ignore_changes = [cloud_init] }`" + ` to the resource.
+	Ignoring changes preserves the existing guest configuration; it does not apply the corrected
+	YAML to that guest. Terraform still uses the declared value when creating a new VM,
+	including a replacement triggered by another change. Review the plan before applying.
+
 	Please note that the virtual machine must have a disk in order to use Cloud-Init.
 	
 	If you need more informations, please refer to the cloud-init documentation about the NoCloud datasource.
