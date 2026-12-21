@@ -203,7 +203,8 @@ Order of the elements in the list is the boot order.
 	- `cloud_config`
 	- `network_config`
 
-	Both values must contain plain YAML. Use `file(...)` to read configuration files,
+	When using cloud-init, provide `cloud_config`. `network_config` is optional.
+	Pass each configured value as plain YAML. Use `file(...)` to read configuration files,
 	not `filebase64(...)`: the provider sends these values to the platform unchanged.
 
 	Cloud-init is applied only at creation. Changing this attribute, including replacing
