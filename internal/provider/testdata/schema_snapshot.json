@@ -1774,6 +1774,7 @@
       }
     },
     "cloudtemple_object_storage_bucket": {
+      "has_validate_raw_resource_config_funcs": true,
       "has_customize_diff": true,
       "schema": {
         "access_type": {
@@ -1798,6 +1799,12 @@
               "elem_kind": "nil"
             }
           }
+        },
+        "console_access": {
+          "type": "TypeBool",
+          "optional": true,
+          "computed": true,
+          "elem_kind": "nil"
         },
         "endpoint": {
           "type": "TypeString",
@@ -1873,6 +1880,12 @@
           "optional": true,
           "computed": true,
           "has_validate_func": true,
+          "elem_kind": "nil"
+        },
+        "vmi_access": {
+          "type": "TypeBool",
+          "optional": true,
+          "computed": true,
           "elem_kind": "nil"
         },
         "whitelist": {

@@ -2,24 +2,56 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 
 	"github.com/cloud-temple/terraform-provider-cloudtemple/internal/client"
 	"github.com/cloud-temple/terraform-provider-cloudtemple/internal/provider/helpers"
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 )
 
+var errPublicConsoleAccess = errors.New("console_access cannot be true when access_type is 'public'")
+
+// Core validates the original declaration before applying ignore_changes,
+// including when expressions become known during apply. CustomizeDiff sees
+// the lifecycle-adjusted configuration and cannot tell these cases apart.
+func validateBucketAccess(_ context.Context, req schema.ValidateResourceConfigFuncRequest, resp *schema.ValidateResourceConfigFuncResponse) {
+	raw := req.RawConfig
+	if raw.IsNull() || !raw.IsKnown() {
+		return
+	}
+	accessType := raw.GetAttr("access_type")
+	public := accessType.RawEquals(cty.StringVal("public"))
+	if !public && !accessType.RawEquals(cty.StringVal("private")) {
+		return
+	}
+	// A known non-empty list is invalid even if its CIDRs are still unknown.
+	whitelist := raw.GetAttr("whitelist")
+	if whitelist.IsKnown() && !whitelist.IsNull() && whitelist.LengthInt() > 0 {
+		resp.Diagnostics = append(resp.Diagnostics, diag.Errorf("whitelist must be empty when access_type is '%s'. Remove whitelist or set access_type to 'custom'", accessType.AsString())...)
+	}
+	if public && raw.GetAttr("console_access").RawEquals(cty.True) {
+		resp.Diagnostics = append(resp.Diagnostics, diag.FromErr(errPublicConsoleAccess)...)
+	}
+}
+
 func resourceBucket() *schema.Resource {
 	return &schema.Resource{
-		Description: "Create and manage object storage buckets.",
+		Description: "Create and manage object storage buckets.\n\n" +
+			"Console and VMI consents do not change `access_type`. Both survive a switch between `private` and `custom`. " +
+			"Set either consent to manage it in Terraform. Refresh and import read the actual values, so Terraform plans to correct external changes to managed consents. " +
+			"Omitting a consent leaves it under platform control. Before sending a new whitelist, the provider reads and preserves any unmanaged consents because the API would otherwise infer them from the client IP ranges. " +
+			"If the provider cannot read a consent it needs to preserve, it stops before changing the whitelist.",
 
-		CreateContext: objectStorageBucketCreate,
-		ReadContext:   objectStorageBucketRead,
-		UpdateContext: objectStorageBucketUpdate,
-		DeleteContext: objectStorageBucketDelete,
+		ValidateRawResourceConfigFuncs: []schema.ValidateRawResourceConfigFunc{validateBucketAccess},
+		CreateContext:                  objectStorageBucketCreate,
+		ReadContext:                    objectStorageBucketRead,
+		UpdateContext:                  objectStorageBucketUpdate,
+		DeleteContext:                  objectStorageBucketDelete,
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
@@ -39,13 +71,25 @@ func resourceBucket() *schema.Resource {
 			"access_type": {
 				Type:         schema.TypeString,
 				Required:     true,
-				Description:  "The access type for the bucket. Possible values are: `public`, `private`, `custom`. When set to `custom`, whitelist is required.",
+				Description:  "The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry.",
 				ValidateFunc: validation.StringInSlice([]string{"public", "private", "custom"}, false),
+			},
+			"console_access": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Computed:    true,
+				Description: "Grant (`true`) or revoke (`false`) Cloud Temple Console access for a `private` or `custom` bucket. Switching to `public` automatically revokes Console access. Omit this argument to follow the platform setting. If another resource reads this value, avoid `ignore_changes` on it. Terraform can pass the previous value to that resource during a switch to `public`.",
+			},
+			"vmi_access": {
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Computed:    true,
+				Description: "Grant (`true`) or revoke (`false`) Cloud Temple VMI access. VMI access is available for all access types and survives a switch to `public`. Omit this argument to follow the platform setting.",
 			},
 			"whitelist": {
 				Type:        schema.TypeList,
 				Optional:    true,
-				Description: "List of IP ranges in CIDR notation allowed to access the bucket. Required when access_type is `custom`.",
+				Description: "Client IP ranges in CIDR notation (entries with `source: client`). Required for `custom` access. Omit this argument or use an empty list for `public` and `private` access. Do not list Cloud Temple service addresses. The API manages them through `console_access` and `vmi_access`.",
 				Elem: &schema.Schema{
 					Type: schema.TypeString,
 				},
@@ -150,6 +194,31 @@ func resourceBucket() *schema.Resource {
 				return fmt.Errorf("whitelist is required when access_type is 'custom'")
 			}
 
+			// A prior grant can be carried into the plan by Optional+Computed
+			// or ignore_changes, even on the first plan of a replacement.
+			old, next := diff.GetChange("console_access")
+			if next != true || !diff.NewValueKnown("console_access") {
+				return nil
+			}
+			if !diff.NewValueKnown("access_type") {
+				// Defer only a grant omitted from the effective configuration.
+				// Core may supply the prior true under ignore_changes. The
+				// public branch below clears it once the mode resolves.
+				if old == true && bucketConsentAttribute(diff.GetRawConfig(), "console_access").IsNull() {
+					return diff.SetNewComputed("console_access")
+				}
+				return nil
+			}
+			if accessType == "public" {
+				if old == true {
+					return diff.SetNew("console_access", false)
+				}
+				// An existing ID can also be an intermediate replacement
+				// with access_type ignored. Check the final create or write.
+				if diff.Id() == "" {
+					return errPublicConsoleAccess
+				}
+			}
 			return nil
 		},
 	}
@@ -158,10 +227,16 @@ func resourceBucket() *schema.Resource {
 func objectStorageBucketCreate(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := getClient(meta)
 
+	access, err := configuredBucketAccess(d)
+	if err != nil {
+		return diag.FromErr(err)
+	}
 	activityId, err := c.ObjectStorage().Bucket().Create(ctx, &client.CreateBucketRequest{
-		Name:        d.Get("name").(string),
-		AccessType:  d.Get("access_type").(string),
-		IPWhitelist: buildBucketIPWhitelist(d),
+		Name:          d.Get("name").(string),
+		AccessType:    access.AccessType,
+		ConsoleAccess: access.ConsoleAccess,
+		VMIAccess:     access.VMIAccess,
+		IPWhitelist:   buildBucketIPWhitelist(d),
 	})
 	if err != nil {
 		return diag.Errorf("failed to create bucket: %s", err)
@@ -234,6 +309,14 @@ func objectStorageBucketRead(ctx context.Context, d *schema.ResourceData, meta a
 
 	// Use helper to flatten the bucket data
 	bucketData := helpers.FlattenBucket(bucket)
+	// Older APIs may omit both flags. Allow an unmanaged legacy bucket to
+	// refresh, but never silently retain a previously observed or managed flag.
+	if bucket.ConsoleAccess != nil && bucket.VMIAccess != nil {
+		bucketData["console_access"] = *bucket.ConsoleAccess
+		bucketData["vmi_access"] = *bucket.VMIAccess
+	} else if bucket.ConsoleAccess != nil || bucket.VMIAccess != nil || hasBucketConsent(d.GetRawState()) || hasBucketConsent(d.GetRawConfig()) {
+		return diag.Errorf("cannot refresh bucket %q: missing consoleAccess or vmiAccess in the Object Storage API response", name)
+	}
 
 	// Add tags
 	tags := make([]map[string]interface{}, len(bucket.Tags))
@@ -282,27 +365,13 @@ func objectStorageBucketRead(ctx context.Context, d *schema.ResourceData, meta a
 func objectStorageBucketUpdate(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := getClient(meta)
 
-	// Update access_type or whitelist
-	if d.HasChange("access_type") || d.HasChange("whitelist") {
-		activityId, err := c.ObjectStorage().Bucket().UpdateWhitelist(ctx, d.Get("name").(string), &client.UpdateWhitelistRequest{
-			AccessType:  d.Get("access_type").(string),
-			IPWhitelist: buildBucketIPWhitelist(d),
-		})
-		if err == nil {
-			_, err = c.Activity().WaitForCompletion(ctx, activityId, getWaiterOptions(ctx))
-		}
-		if err != nil {
-			// SDK v2 otherwise persists the planned values even on error. Keep
-			// the previous access settings so the next plan retries the change;
-			// whitelist is not refreshed by Read (#551).
-			diags := diag.Errorf("failed to update bucket whitelist: %s", err)
-			for _, key := range []string{"access_type", "whitelist"} {
-				old, _ := d.GetChange(key)
-				if err := d.Set(key, old); err != nil {
-					diags = append(diags, diag.Errorf("failed to restore bucket %s in state: %s", key, err)...)
-				}
-			}
-			return diags
+	if d.HasChanges("access_type", "whitelist", "console_access", "vmi_access") {
+		if err := updateBucketAccess(ctx, c, d); err != nil {
+			// This is the first write. Keep the whole prior state on failure
+			// (#551), including absent consents in pre-#568 state. Restoring
+			// them with GetChange and Set would invent two false values.
+			d.Partial(true)
+			return diag.Errorf("failed to update bucket whitelist: %s", err)
 		}
 	}
 
@@ -374,6 +443,82 @@ func objectStorageBucketDelete(ctx context.Context, d *schema.ResourceData, meta
 	}
 
 	return nil
+}
+
+func hasBucketConsent(raw cty.Value) bool {
+	return !bucketConsentAttribute(raw, "console_access").IsNull() || !bucketConsentAttribute(raw, "vmi_access").IsNull()
+}
+
+func bucketConsentAttribute(raw cty.Value, key string) cty.Value {
+	if raw.IsNull() || !raw.Type().HasAttribute(key) {
+		return cty.NullVal(cty.Bool)
+	}
+	return raw.GetAttr(key)
+}
+
+// Presence comes from configuration. Values come from the effective plan so
+// explicit false is sent and lifecycle.ignore_changes is respected.
+func configuredBucketAccess(d *schema.ResourceData) (*client.UpdateWhitelistRequest, error) {
+	req := &client.UpdateWhitelistRequest{AccessType: d.Get("access_type").(string)}
+	raw := d.GetRawConfig()
+	for _, key := range []string{"console_access", "vmi_access"} {
+		flag := bucketConsentAttribute(raw, key)
+		if flag.IsNull() {
+			continue
+		}
+		if !flag.IsKnown() {
+			return nil, fmt.Errorf("%s must be known before applying bucket access", key)
+		}
+		value := d.Get(key).(bool)
+		if key == "vmi_access" {
+			req.VMIAccess = &value
+		} else if req.AccessType != "public" {
+			req.ConsoleAccess = &value
+		} else if flag.True() {
+			// Public withdraws inherited consent. Check the actual declaration
+			// even if the plan has already normalized the flag to false.
+			return nil, errPublicConsoleAccess
+		}
+	}
+	return req, nil
+}
+
+func updateBucketAccess(ctx context.Context, c *client.Client, d *schema.ResourceData) error {
+	req, err := configuredBucketAccess(d)
+	if err != nil {
+		return err
+	}
+	// A consent-only edit must not overwrite client ranges that may have
+	// changed since the last apply. Without a list the API keeps omitted flags.
+	if d.HasChanges("access_type", "whitelist") {
+		req.IPWhitelist = buildBucketIPWhitelist(d)
+	}
+	buckets := c.ObjectStorage().Bucket()
+	// With a list the API infers omitted flags from the CIDRs. Client ranges
+	// exclude service addresses, so preserve unmanaged consents from a fresh
+	// read, even when Terraform was given a saved plan.
+	needConsole := req.AccessType != "public" && req.ConsoleAccess == nil
+	if len(req.IPWhitelist) > 0 && (needConsole || req.VMIAccess == nil) {
+		live, err := buckets.Read(ctx, d.Id())
+		if err != nil {
+			return fmt.Errorf("cannot read bucket consents before sending whitelist: %w", err)
+		}
+		if live == nil || (needConsole && live.ConsoleAccess == nil) || (req.VMIAccess == nil && live.VMIAccess == nil) {
+			return fmt.Errorf("cannot preserve bucket consents: check bucket read permissions and the consoleAccess and vmiAccess fields in the API response")
+		}
+		if needConsole {
+			req.ConsoleAccess = live.ConsoleAccess
+		}
+		if req.VMIAccess == nil {
+			req.VMIAccess = live.VMIAccess
+		}
+	}
+	activityID, err := buckets.UpdateWhitelist(ctx, d.Id(), req)
+	if err != nil {
+		return err
+	}
+	_, err = c.Activity().WaitForCompletion(ctx, activityID, getWaiterOptions(ctx))
+	return err
 }
 
 // buildBucketIPWhitelist maps the `whitelist` attribute to `ipWhiteList`

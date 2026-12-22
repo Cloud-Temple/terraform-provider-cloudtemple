@@ -12,6 +12,7 @@ import (
 
 	"github.com/cloud-temple/terraform-provider-cloudtemple/internal/client"
 	"github.com/golang-jwt/jwt/v4"
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
@@ -59,7 +60,7 @@ func TestObjectStorageBucketImport(t *testing.T) {
 				case "/storage/object/v1/buckets/my-bucket":
 					// The API's database UUID differs from the bucket name used
 					// as the Terraform identity and in endpoint paths.
-					_, _ = fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789abc","name":"my-bucket","namespace":"tenant-ns","accessType":%q,"versioning":%q,"endpoint":"https://objects.example.test/my-bucket","totalObjects":3,"tags":[{"key":"env","value":"test"}]}`, tc.accessType, tc.versioning)
+					_, _ = fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789abc","name":"my-bucket","namespace":"tenant-ns","consoleAccess":true,"vmiAccess":false,"accessType":%q,"versioning":%q,"endpoint":"https://objects.example.test/my-bucket","totalObjects":3,"tags":[{"key":"env","value":"test"}]}`, tc.accessType, tc.versioning)
 				case "/storage/object/v1/buckets/my-bucket/storage_accounts":
 					_, _ = w.Write([]byte(`[{"id":"account-id","name":"account-1","role":"READ"}]`))
 				case "/storage/object/v1/buckets/":
@@ -84,6 +85,7 @@ func TestObjectStorageBucketImport(t *testing.T) {
 			}
 			for key, want := range map[string]interface{}{
 				"name": "my-bucket", "access_type": tc.accessType, "versioning": tc.versioning,
+				"console_access": true, "vmi_access": false,
 				"namespace": "tenant-ns", "endpoint": "https://objects.example.test/my-bucket", "total_objects": 3,
 				"tags.0.key": "env", "tags.0.value": "test",
 			} {
@@ -205,4 +207,50 @@ func TestBuildBucketIPWhitelist(t *testing.T) {
 			t.Fatalf("expected no entry, got %+v", got)
 		}
 	})
+}
+
+func TestObjectStorageBucketWhitelistAccessType(t *testing.T) {
+	r := resourceBucket()
+	ty := r.CoreConfigSchema().ImpliedType()
+	list := cty.ListVal([]cty.Value{cty.StringVal("192.0.2.0/24")})
+	public := cty.StringVal("public")
+	private := cty.StringVal("private")
+	unresolved := cty.ListVal([]cty.Value{cty.UnknownVal(cty.String)})
+	for _, tc := range []struct {
+		name              string
+		access, whitelist cty.Value
+		reject            bool
+	}{
+		{"public with CIDR", public, list, true},
+		{"public with unresolved CIDR", public, unresolved, true},
+		{"public omitted", public, cty.NullVal(list.Type()), false},
+		{"public empty", public, cty.ListValEmpty(cty.String), false},
+		{"public unknown list", public, cty.UnknownVal(list.Type()), false},
+		{"private with CIDR", private, list, true},
+		{"private with unresolved CIDR", private, unresolved, true},
+		{"private omitted", private, cty.NullVal(list.Type()), false},
+		{"private empty", private, cty.ListValEmpty(cty.String), false},
+		{"private unknown list", private, cty.UnknownVal(list.Type()), false},
+		{"unknown access", cty.UnknownVal(cty.String), list, false},
+		{"custom", cty.StringVal("custom"), list, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ctyFromJSON(t, ty, map[string]any{"name": "bucket-1"}).AsValueMap()
+			cfg["access_type"], cfg["whitelist"] = tc.access, tc.whitelist
+			req := schema.ValidateResourceConfigFuncRequest{RawConfig: cty.ObjectVal(cfg)}
+			var resp schema.ValidateResourceConfigFuncResponse
+			for _, validate := range r.ValidateRawResourceConfigFuncs {
+				validate(context.Background(), req, &resp)
+			}
+			if resp.Diagnostics.HasError() != tc.reject {
+				t.Fatalf("expected rejection=%v, got %v", tc.reject, resp.Diagnostics)
+			}
+			if tc.reject {
+				want := fmt.Sprintf("whitelist must be empty when access_type is '%s'", tc.access.AsString())
+				if !strings.Contains(fmt.Sprint(resp.Diagnostics), want) {
+					t.Fatalf("expected %q, got %v", want, resp.Diagnostics)
+				}
+			}
+		})
+	}
 }

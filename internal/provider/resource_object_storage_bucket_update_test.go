@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloud-temple/terraform-provider-cloudtemple/internal/client"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
@@ -52,15 +51,21 @@ func TestObjectStorageBucketUpdateWhitelistState(t *testing.T) {
 					switch req.Method + " " + req.URL.Path {
 					case "PUT /storage/object/v1/buckets/bucket-1/whitelist":
 						whitelistCalls++
-						var body client.UpdateWhitelistRequest
+						var body map[string]any
 						if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 							t.Error(err)
 						}
-						var want []client.IPWhitelistEntry
+						var want []any
 						for _, cidr := range change.newWhitelist {
-							want = append(want, client.IPWhitelistEntry{CIDR: cidr.(string)})
+							want = append(want, map[string]any{"cidr": cidr})
 						}
-						if body.AccessType != change.newAccessType || !reflect.DeepEqual(body.IPWhitelist, want) {
+						expected := map[string]any{"accessType": change.newAccessType}
+						if len(want) > 0 {
+							expected["ipWhiteList"] = want
+							expected["consoleAccess"] = true
+							expected["vmiAccess"] = true
+						}
+						if !reflect.DeepEqual(body, expected) {
 							t.Errorf("unexpected whitelist request: %+v", body)
 						}
 						if outcome == "request failure" {
@@ -82,7 +87,8 @@ func TestObjectStorageBucketUpdateWhitelistState(t *testing.T) {
 						}
 						http.Error(w, "versioning rejected", http.StatusBadRequest)
 					case "GET /storage/object/v1/buckets/bucket-1":
-						json.NewEncoder(w).Encode(map[string]string{
+						json.NewEncoder(w).Encode(map[string]any{
+							"consoleAccess": change.newAccessType != "public", "vmiAccess": true,
 							"id": "bucket-1", "name": "bucket-1", "accessType": change.newAccessType, "versioning": "Suspended",
 						})
 					case "GET /storage/object/v1/buckets/bucket-1/storage_accounts":
@@ -128,6 +134,11 @@ func TestObjectStorageBucketUpdateWhitelistState(t *testing.T) {
 				}
 				wantAccessType, wantWhitelist := change.newAccessType, change.newWhitelist
 				if failedWhitelist {
+					for _, key := range []string{"console_access", "vmi_access"} {
+						if _, exists := next.Attributes[key]; exists {
+							t.Errorf("failed update invented a consent in legacy state: %s=%s", key, next.Attributes[key])
+						}
+					}
 					wantAccessType, wantWhitelist = change.oldAccessType, change.oldWhitelist
 				}
 				nextData := r.Data(next)
