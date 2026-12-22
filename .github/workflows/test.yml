@@ -89,6 +89,9 @@ jobs:
         # dead stores and suspicious constructs that build/vet miss (#264).
         go run honnef.co/go/tools/cmd/staticcheck@2025.1.1 ./...
 
+    - name: Check for reachable Go vulnerabilities
+      run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
     - name: Unit tests + coverage ratchet (platform-independent packages)
       run: |
         # Runs the pure packages under -race with coverage and fails if any
