@@ -165,7 +165,7 @@ output "pbt_bucket_02_files" {
 - `console_access` (Boolean) Grant (`true`) or revoke (`false`) Cloud Temple Console access for a `private` or `custom` bucket. Switching to `public` automatically revokes Console access. Omit this argument to follow the platform setting. If another resource reads this value, avoid `ignore_changes` on it. Terraform can pass the previous value to that resource during a switch to `public`.
 - `versioning` (String) The versioning status of the bucket. Possible values are: `Enabled`, `Suspended`. When read, may also be `Disabled` if versioning has never been enabled. Bucket has to be accessible from the Cloud Temple's Console to be able to configure this value.
 - `vmi_access` (Boolean) Grant (`true`) or revoke (`false`) Cloud Temple VMI access. VMI access is available for all access types and survives a switch to `public`. Omit this argument to follow the platform setting.
-- `whitelist` (List of String) Client IP ranges in CIDR notation (entries with `source: client`). Required for `custom` access. Do not list Cloud Temple service addresses. The API manages them through `console_access` and `vmi_access`.
+- `whitelist` (List of String) Client IP ranges in CIDR notation (entries with `source: client`). Required for `custom` access. Omit this argument or use an empty list for `public` access. Do not list Cloud Temple service addresses. The API manages them through `console_access` and `vmi_access`.
 
 ### Read-Only
 

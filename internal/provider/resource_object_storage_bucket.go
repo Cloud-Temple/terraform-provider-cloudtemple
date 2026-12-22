@@ -21,10 +21,15 @@ var errPublicConsoleAccess = errors.New("console_access cannot be true when acce
 // the lifecycle-adjusted configuration and cannot tell these cases apart.
 func validateBucketAccess(_ context.Context, req schema.ValidateResourceConfigFuncRequest, resp *schema.ValidateResourceConfigFuncResponse) {
 	raw := req.RawConfig
-	if raw.IsNull() || !raw.IsKnown() {
+	if raw.IsNull() || !raw.IsKnown() || !raw.GetAttr("access_type").RawEquals(cty.StringVal("public")) {
 		return
 	}
-	if raw.GetAttr("access_type").RawEquals(cty.StringVal("public")) && raw.GetAttr("console_access").RawEquals(cty.True) {
+	// A known non-empty list is invalid even if its CIDRs are still unknown.
+	whitelist := raw.GetAttr("whitelist")
+	if whitelist.IsKnown() && !whitelist.IsNull() && whitelist.LengthInt() > 0 {
+		resp.Diagnostics = append(resp.Diagnostics, diag.Errorf("whitelist must be empty when access_type is 'public'. Remove whitelist or set access_type to 'custom'")...)
+	}
+	if raw.GetAttr("console_access").RawEquals(cty.True) {
 		resp.Diagnostics = append(resp.Diagnostics, diag.FromErr(errPublicConsoleAccess)...)
 	}
 }
@@ -79,7 +84,7 @@ func resourceBucket() *schema.Resource {
 			"whitelist": {
 				Type:        schema.TypeList,
 				Optional:    true,
-				Description: "Client IP ranges in CIDR notation (entries with `source: client`). Required for `custom` access. Do not list Cloud Temple service addresses. The API manages them through `console_access` and `vmi_access`.",
+				Description: "Client IP ranges in CIDR notation (entries with `source: client`). Required for `custom` access. Omit this argument or use an empty list for `public` access. Do not list Cloud Temple service addresses. The API manages them through `console_access` and `vmi_access`.",
 				Elem: &schema.Schema{
 					Type: schema.TypeString,
 				},

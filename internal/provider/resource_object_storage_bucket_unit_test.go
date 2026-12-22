@@ -12,6 +12,7 @@ import (
 
 	"github.com/cloud-temple/terraform-provider-cloudtemple/internal/client"
 	"github.com/golang-jwt/jwt/v4"
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 )
 
@@ -206,4 +207,38 @@ func TestBuildBucketIPWhitelist(t *testing.T) {
 			t.Fatalf("expected no entry, got %+v", got)
 		}
 	})
+}
+
+func TestObjectStorageBucketPublicWhitelist(t *testing.T) {
+	r := resourceBucket()
+	ty := r.CoreConfigSchema().ImpliedType()
+	list := cty.ListVal([]cty.Value{cty.StringVal("192.0.2.0/24")})
+	public := cty.StringVal("public")
+	for _, tc := range []struct {
+		name              string
+		access, whitelist cty.Value
+		reject            bool
+	}{
+		{"public with CIDR", public, list, true},
+		{"public with unresolved CIDR", public, cty.ListVal([]cty.Value{cty.UnknownVal(cty.String)}), true},
+		{"public omitted", public, cty.NullVal(list.Type()), false},
+		{"public empty", public, cty.ListValEmpty(cty.String), false},
+		{"public unknown list", public, cty.UnknownVal(list.Type()), false},
+		{"unknown access", cty.UnknownVal(cty.String), list, false},
+		{"custom", cty.StringVal("custom"), list, false},
+		{"private unchanged", cty.StringVal("private"), list, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := ctyFromJSON(t, ty, map[string]any{"name": "bucket-1"}).AsValueMap()
+			cfg["access_type"], cfg["whitelist"] = tc.access, tc.whitelist
+			req := schema.ValidateResourceConfigFuncRequest{RawConfig: cty.ObjectVal(cfg)}
+			var resp schema.ValidateResourceConfigFuncResponse
+			for _, validate := range r.ValidateRawResourceConfigFuncs {
+				validate(context.Background(), req, &resp)
+			}
+			if resp.Diagnostics.HasError() != tc.reject || (tc.reject && !strings.Contains(fmt.Sprint(resp.Diagnostics), "whitelist must be empty when access_type is 'public'")) {
+				t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+			}
+		})
+	}
 }
