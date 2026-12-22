@@ -9,6 +9,8 @@ FEATURES :
 
 UPGRADE NOTES :
 
+  * The `cloudtemple_object_storage_bucket` resource uses the bucket name as its Terraform ID on creation and import. This preserves the name returned by the creation activity in v1.13.0. Use the resource's `name` to reference a bucket and the `cloudtemple_object_storage_bucket` data source's `id` to obtain its API UUID. If state already contains a UUID distinct from the name, the provider keeps it and verifies the name and UUID before refresh, update or deletion. Matching buckets require no reimport.
+
   * `cloudtemple_object_storage_bucket` requires readable consents to preserve unmanaged access when sending client IP ranges. If the Object Storage API omits a required consent, the provider stops before updating the whitelist. A non-empty `whitelist` with `public` or `private` access now fails validation even if the previous plan showed no changes. Remove the list or set it to `[]` to keep the current access mode. Use `custom` to allow specific IP ranges. If `ignore_changes` retains an incompatible list or access mode, the provider refuses the write. Remove the conflicting lifecycle rule before applying (#568).
 
   * The `cloudtemple_object_storage_bucket` resource and data source require HTTP 200 on individual bucket reads. Partial responses (HTTP 206) now fail refresh, import, data source reads and whitelist preflight checks. Check API access and retry with a complete response.
@@ -19,7 +21,7 @@ UPGRADE NOTES :
 
   * `cloudtemple_public_cloud_vm_snapshot`: documents `public_cloud_vm_instances_snapshot` as an alternative to `public_cloud_vm_instances_management` for creating and deleting snapshots without granting full VM management. Either write role can be used; `public_cloud_vm_instances_read` and `activity_read` remain required. Existing tokens and configurations remain valid, and no configuration change is required (#554).
 
-  * `cloudtemple_compute_virtual_machine`: when `memory_reservation` is omitted, the provider no longer sends zero in sizing requests. This includes deployment from a clone, content library or marketplace image. A source reservation may carry over and affect cluster admission. Removing the argument does not request a reset. Terraform does not refresh this value, so verify it on the platform and set `memory_reservation = 0` explicitly to clear it (#565).
+  * `cloudtemple_compute_virtual_machine`: when `memory_reservation` is omitted, the provider no longer sends zero in sizing requests. This includes deployment from a clone, content library or marketplace image. A source reservation may carry over and affect cluster admission. Removing the argument does not request a reset. Setting a reservation during creation or changing it later requires readable memory limit metadata. An unchanged reservation is omitted from updates. If `memory_limit` is also omitted, missing or inconsistent limit metadata no longer blocks unrelated changes. Terraform does not refresh the reservation. To clear it, set `memory_reservation = 0` explicitly and verify the result on the platform. Terraform may plan no change when switching from an omitted value to zero (#565).
 
   * **`cloudtemple_compute_virtual_machine` — Windows administrator password:** `customize.windows_config.password` is now required and validated at plan time. Configurations with an omitted or noncompliant password now fail `terraform plan`, including unchanged existing configurations. Supply at least 8 characters from at least 3 of the 5 documented character categories, without `administrator` or `administrateur` (case-insensitive). A template's stricter local password policy may still reject an API-compliant password. The domain-join account's `domain.admin_password` is unaffected. **Applying a password change powers off a running VM and reruns Windows guest customization**, even if the plan shows an in-place update and `allow_vm_restart` is false. Schedule downtime. To avoid re-customizing an existing guest, add `lifecycle { ignore_changes = [customize] }` alongside the compliant configuration and verify the plan before applying. This suppresses all updates to the block and leaves the guest password unchanged. Validation still applies and new or replacement VMs use the declared block (#562).
 
@@ -29,9 +31,7 @@ BUILD AND DEPENDENCIES :
 
 BUG FIXES :
 
-  * `cloudtemple_object_storage_bucket`: new buckets use the bucket name as the Terraform ID regardless of the creation activity result. For existing UUID-based IDs the provider uses the stored name and verifies the API identity before refresh or mutation. No reimport is required when the identities match.
-
-  * `cloudtemple_compute_iaas_opensource_virtual_machine`: an unrelated update now respects `ignore_changes` on `num_cores_per_socket`. Renaming a VM no longer requests a topology change and restart because the ignored value differs from the plan.
+  * VM updates now respect `ignore_changes` on OpenIaaS `num_cores_per_socket`, `secure_boot` and `boot_firmware`, and on VMware `memory_hot_add_enabled`, `cpu_hot_add_enabled` and `cpu_hot_remove_enabled`. Renaming a VM no longer applies ignored changes or triggers a restart because of them.
 
   * `cloudtemple_compute_iaas_opensource_virtual_machine`: reject nonpositive CPU/memory and incompatible declared CPU/socket topology during configuration validation, before `lifecycle.ignore_changes`. Validate resolved topology on creation passes only: existing-ID plans may be intermediate replacements decided by Terraform Core via `-replace` or `replace_triggered_by`, even without a schema `ForceNew` change. This prevents inherited intermediate topology from rejecting valid replacements; effective in-place topology remains checked by the API (#542).
 
