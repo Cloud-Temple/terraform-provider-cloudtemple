@@ -26,7 +26,7 @@ func dataSourceBucket() *schema.Resource {
 
 			// Out
 			"id": {
-				Description: "The ID of the bucket.",
+				Description: "The bucket UUID returned by the Object Storage API. Use `name` for arguments that expect the bucket name.",
 				Type:        schema.TypeString,
 				Computed:    true,
 			},

@@ -125,7 +125,7 @@ func resourceBucket() *schema.Resource {
 			"id": {
 				Type:        schema.TypeString,
 				Computed:    true,
-				Description: "The ID of the bucket.",
+				Description: "Terraform uses the bucket name as the resource ID on creation and import. Use `name` to reference the bucket and the `cloudtemple_object_storage_bucket` data source's `id` for the API UUID. If state already contains a separate UUID, the provider verifies and retains it.",
 			},
 			"namespace": {
 				Type:        schema.TypeString,
@@ -286,9 +286,9 @@ func objectStorageBucketCreate(ctx context.Context, d *schema.ResourceData, meta
 	return objectStorageBucketRead(ctx, d, meta)
 }
 
-// Older creates took their ID from the activity. Keep that ID stable, but
-// address a legacy UUID by its stored bucket name. An import has only an ID,
-// which is itself the name, even if it happens to look like a UUID.
+// Creation activities return the name. An import also starts with the name
+// as its only ID. Defensively handle a distinct UUID already in state without
+// treating a UUID-shaped name as a different identity.
 func bucketEndpointName(d *schema.ResourceData) string {
 	if name := d.Get("name").(string); name != "" && isUUID(d.Id()) {
 		return name
@@ -301,11 +301,13 @@ func bucketEndpointName(d *schema.ResourceData) string {
 func readBucketByIdentity(ctx context.Context, c *client.Client, d *schema.ResourceData) (*client.Bucket, error) {
 	name := bucketEndpointName(d)
 	bucket, err := c.ObjectStorage().Bucket().Read(ctx, name)
-	if err != nil {
+	if err != nil || bucket == nil {
+		// Refresh checks the listing for an unreadable bucket. Mutation
+		// callers must reject an unconfirmed identity before writing.
 		return nil, err
 	}
-	if name != d.Id() && (bucket == nil || bucket.Name != name || !sameUUID(bucket.ID, d.Id())) {
-		return nil, fmt.Errorf("cannot verify bucket %q identity against its stored UUID; check read permissions and the bucket ID before retrying", name)
+	if name != d.Id() && (bucket.Name != name || !sameUUID(bucket.ID, d.Id())) {
+		return nil, fmt.Errorf("cannot verify bucket %q identity against its stored UUID. Check the tenant, bucket name and API UUID. Only if you have verified that this is the bucket you intend to manage, back up the state, run `terraform state rm <address>` and then `terraform import <address> <bucket-name>`", name)
 	}
 	return bucket, nil
 }
@@ -472,7 +474,11 @@ func verifyBucketBeforeWrite(ctx context.Context, c *client.Client, d *schema.Re
 	if name == d.Id() {
 		return nil, nil
 	}
-	return readBucketByIdentity(ctx, c, d)
+	bucket, err := readBucketByIdentity(ctx, c, d)
+	if err == nil && bucket == nil {
+		return nil, fmt.Errorf("cannot verify bucket %q identity before writing. Check read permissions and refresh the resource", name)
+	}
+	return bucket, err
 }
 
 func objectStorageBucketDelete(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {

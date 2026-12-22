@@ -125,6 +125,7 @@ func TestObjectStorageBucketImport(t *testing.T) {
 func TestObjectStorageBucketImportReadFailureKeepsID(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
+		storedUUID bool
 		status     int
 		listStatus int
 		listBody   string
@@ -133,6 +134,8 @@ func TestObjectStorageBucketImportReadFailureKeepsID(t *testing.T) {
 		{name: "forbidden but listed", status: 403, listStatus: 200, listBody: `[{"name":"my-bucket"}]`, wantError: `object storage bucket "my-bucket" could not be read but is still listed`},
 		{name: "forbidden and omitted", status: 403, listStatus: 200, listBody: `[]`, wantError: "its deletion could not be confirmed"},
 		{name: "forbidden and partial listing", status: 403, listStatus: 206, listBody: `[]`, wantError: "the listing failed"},
+		{name: "stored UUID missing by name", storedUUID: true, status: 404, listStatus: 200, listBody: `[]`, wantError: "terraform state rm"},
+		{name: "stored UUID forbidden but listed", storedUUID: true, status: 403, listStatus: 200, listBody: `[{"name":"my-bucket"}]`, wantError: "is still listed"},
 		{name: "not found", status: 404, listStatus: 200, listBody: `[]`, wantError: "its deletion could not be confirmed"},
 		{name: "server error", status: 500, wantError: "failed to read bucket"},
 	} {
@@ -152,13 +155,19 @@ func TestObjectStorageBucketImportReadFailureKeepsID(t *testing.T) {
 				}
 			})
 			res := resourceBucket()
-			d := schema.TestResourceDataRaw(t, res.Schema, nil)
-			d.SetId("my-bucket")
+			id := "my-bucket"
+			var attrs map[string]any
+			if tc.storedUUID {
+				id = "12345678-1234-1234-1234-123456789abc"
+				attrs = map[string]any{"name": "my-bucket"}
+			}
+			d := schema.TestResourceDataRaw(t, res.Schema, attrs)
+			d.SetId(id)
 			diags := res.ReadContext(context.Background(), d, c)
 			if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), tc.wantError) {
 				t.Fatalf("expected %q, got %v", tc.wantError, diags)
 			}
-			if d.Id() != "my-bucket" {
+			if d.Id() != id {
 				t.Fatalf("failed refresh lost bucket identity: %q", d.Id())
 			}
 			wantRequests := []string{"GET /storage/object/v1/buckets/my-bucket"}

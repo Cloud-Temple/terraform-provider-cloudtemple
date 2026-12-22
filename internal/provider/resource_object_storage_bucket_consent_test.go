@@ -103,13 +103,18 @@ func TestObjectStorageBucketConsentWrites(t *testing.T) {
 					w.Header().Set("Location", "act-1")
 					w.WriteHeader(http.StatusCreated)
 				case "GET /activity/v1/activities/act-1":
-					fmt.Fprint(w, `{"id":"act-1","state":{"completed":{"result":"12345678-1234-1234-1234-123456789abc"}}}`)
+					result := "bucket-1"
+					if tc.name == "create omitted" {
+						// A synthetic result distinct from both the name and API ID must also be ignored.
+						result = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+					}
+					fmt.Fprintf(w, `{"id":"act-1","state":{"completed":{"result":%q}},"concernedItems":[{"type":"bucket_id","id":"12345678-1234-1234-1234-123456789abc"}]}`, result)
 				case "GET /storage/object/v1/buckets/bucket-1":
 					if writes == 0 {
 						fmt.Fprint(w, `{"name":"bucket-1","consoleAccess":false,"vmiAccess":true}`)
 						return
 					}
-					fmt.Fprintf(w, `{"name":"bucket-1","accessType":%q,"consoleAccess":%t,"vmiAccess":%t}`, tc.config["access_type"], tc.console, tc.vmi)
+					fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789abc","name":"bucket-1","accessType":%q,"consoleAccess":%t,"vmiAccess":%t}`, tc.config["access_type"], tc.console, tc.vmi)
 				case "GET /storage/object/v1/buckets/bucket-1/storage_accounts":
 					fmt.Fprint(w, "[]")
 				default:
@@ -118,7 +123,7 @@ func TestObjectStorageBucketConsentWrites(t *testing.T) {
 				}
 			})
 			next, diags := r.Apply(context.Background(), state, diff, c)
-			if diags.HasError() || writes != 1 || next == nil || next.ID != "bucket-1" {
+			if diags.HasError() || writes != 1 || next == nil || next.ID != "bucket-1" || next.Attributes["id"] != "bucket-1" {
 				t.Fatalf("writes=%d state=%v diagnostics=%v", writes, next, diags)
 			}
 			if next.Attributes["console_access"] != fmt.Sprint(tc.console) || next.Attributes["vmi_access"] != fmt.Sprint(tc.vmi) {
@@ -344,7 +349,7 @@ func TestObjectStorageBucketConsentIncompleteRefresh(t *testing.T) {
 
 func TestObjectStorageBucketLegacyUUID(t *testing.T) {
 	const id = "12345678-1234-1234-1234-123456789abc"
-	for _, op := range []string{"update", "mismatch", "unreadable", "delete mismatch", "refresh mismatch"} {
+	for _, op := range []string{"update", "mismatch", "unreadable", "delete mismatch", "refresh mismatch", "delete missing"} {
 		t.Run(op, func(t *testing.T) {
 			r := resourceBucket()
 			d := schema.TestResourceDataRaw(t, r.Schema, map[string]any{"name": "bucket-1", "access_type": "private"})
@@ -354,6 +359,10 @@ func TestObjectStorageBucketLegacyUUID(t *testing.T) {
 			c := newBucketReadTestClient(t, func(w http.ResponseWriter, req *http.Request) {
 				switch req.Method + " " + req.URL.Path {
 				case "GET /storage/object/v1/buckets/bucket-1":
+					if op == "delete missing" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
 					if op == "unreadable" {
 						w.WriteHeader(403)
 						return
@@ -381,7 +390,7 @@ func TestObjectStorageBucketLegacyUUID(t *testing.T) {
 				}
 			})
 			ctx := context.Background()
-			if op == "delete mismatch" || op == "refresh mismatch" {
+			if strings.HasPrefix(op, "delete ") || op == "refresh mismatch" {
 				var diags diag.Diagnostics
 				if op == "refresh mismatch" {
 					diags = r.ReadContext(ctx, d, c)
@@ -391,9 +400,16 @@ func TestObjectStorageBucketLegacyUUID(t *testing.T) {
 				if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), "identity") || d.Id() != id {
 					t.Fatalf("expected identity refusal, got %v", diags)
 				}
+				if op == "refresh mismatch" && (!strings.Contains(fmt.Sprint(diags), "terraform import") || !strings.Contains(fmt.Sprint(diags), "terraform state rm")) {
+					t.Fatalf("missing conditional reimport guidance: %v", diags)
+				}
 				return
 			}
 			cfg := map[string]any{"name": "bucket-1", "access_type": "custom", "whitelist": []any{"192.0.2.0/24"}}
+			if op == "unreadable" {
+				// Both consents are explicit, so no consent read can mask a missing identity check.
+				cfg["console_access"], cfg["vmi_access"] = true, false
+			}
 			next, diags := r.Apply(ctx, state, bucketConsentPlan(t, r, state, cfg), c)
 			if next == nil || next.ID != id || next.Attributes["id"] != id {
 				t.Fatalf("lost legacy ID: %v %v", next, diags)
