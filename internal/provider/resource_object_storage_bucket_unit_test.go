@@ -209,24 +209,30 @@ func TestBuildBucketIPWhitelist(t *testing.T) {
 	})
 }
 
-func TestObjectStorageBucketPublicWhitelist(t *testing.T) {
+func TestObjectStorageBucketWhitelistAccessType(t *testing.T) {
 	r := resourceBucket()
 	ty := r.CoreConfigSchema().ImpliedType()
 	list := cty.ListVal([]cty.Value{cty.StringVal("192.0.2.0/24")})
 	public := cty.StringVal("public")
+	private := cty.StringVal("private")
+	unresolved := cty.ListVal([]cty.Value{cty.UnknownVal(cty.String)})
 	for _, tc := range []struct {
 		name              string
 		access, whitelist cty.Value
 		reject            bool
 	}{
 		{"public with CIDR", public, list, true},
-		{"public with unresolved CIDR", public, cty.ListVal([]cty.Value{cty.UnknownVal(cty.String)}), true},
+		{"public with unresolved CIDR", public, unresolved, true},
 		{"public omitted", public, cty.NullVal(list.Type()), false},
 		{"public empty", public, cty.ListValEmpty(cty.String), false},
 		{"public unknown list", public, cty.UnknownVal(list.Type()), false},
+		{"private with CIDR", private, list, true},
+		{"private with unresolved CIDR", private, unresolved, true},
+		{"private omitted", private, cty.NullVal(list.Type()), false},
+		{"private empty", private, cty.ListValEmpty(cty.String), false},
+		{"private unknown list", private, cty.UnknownVal(list.Type()), false},
 		{"unknown access", cty.UnknownVal(cty.String), list, false},
 		{"custom", cty.StringVal("custom"), list, false},
-		{"private unchanged", cty.StringVal("private"), list, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := ctyFromJSON(t, ty, map[string]any{"name": "bucket-1"}).AsValueMap()
@@ -236,8 +242,14 @@ func TestObjectStorageBucketPublicWhitelist(t *testing.T) {
 			for _, validate := range r.ValidateRawResourceConfigFuncs {
 				validate(context.Background(), req, &resp)
 			}
-			if resp.Diagnostics.HasError() != tc.reject || (tc.reject && !strings.Contains(fmt.Sprint(resp.Diagnostics), "whitelist must be empty when access_type is 'public'")) {
-				t.Fatalf("unexpected diagnostics: %v", resp.Diagnostics)
+			if resp.Diagnostics.HasError() != tc.reject {
+				t.Fatalf("expected rejection=%v, got %v", tc.reject, resp.Diagnostics)
+			}
+			if tc.reject {
+				want := fmt.Sprintf("whitelist must be empty when access_type is '%s'", tc.access.AsString())
+				if !strings.Contains(fmt.Sprint(resp.Diagnostics), want) {
+					t.Fatalf("expected %q, got %v", want, resp.Diagnostics)
+				}
 			}
 		})
 	}
