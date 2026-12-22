@@ -33,6 +33,7 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 	const address = "cloudtemple_object_storage_bucket.test"
 	const ignored = "lifecycle { ignore_changes = [console_access] }"
 	const deferred = "terraform_data.mode.output"
+	const deferredCustom = "terraform_data.custom.output"
 	const grant = "console_access = terraform_data.grant.output"
 	for _, tc := range []struct {
 		name, mode, consent, lifecycle string
@@ -41,6 +42,7 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 		{"ignored omitted", `"public"`, "", ignored, false, false},
 		{"ignored false", `"public"`, "console_access = false", ignored, false, false},
 		{"ignored replacement", `"public"`, "", ignored, true, false},
+		{"deferred custom explicit grant", deferredCustom, "console_access = true", "", false, false},
 		{"deferred public", deferred, "", "", false, false},
 		{"deferred public ignored", deferred, "", ignored, false, false},
 		{"explicit grant", `"public"`, "console_access = true", ignored, false, true},
@@ -82,10 +84,22 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 			}
 			config := func(name, mode, consent string) string {
 				// Add these inputs only in the second step so their outputs
-				// are genuinely unknown when the public transition is planned.
+				// are genuinely unknown when the transition is planned.
 				var inputs string
-				if mode == deferred {
+				switch mode {
+				case deferred:
 					inputs += `resource "terraform_data" "mode" { input = "public" }` + "\n"
+				case deferredCustom:
+					inputs += `resource "terraform_data" "custom" { input = "custom" }` + "\n"
+					consent += `
+  whitelist = ["192.0.2.0/24"]`
+					// A count must be known during planning, before the mode resolves.
+					inputs += `resource "terraform_data" "granted" {
+  count = cloudtemple_object_storage_bucket.test.console_access ? 1 : 0
+  input = true
+}
+output "granted" { value = tostring(terraform_data.granted[0].output) }
+`
 				}
 				if consent == grant {
 					inputs += `resource "terraform_data" "grant" { input = true }` + "\n"
@@ -122,14 +136,21 @@ output "console" { value = tostring(terraform_data.consumer.output) }`
 				// Restore a valid configuration for SDK cleanup.
 				steps = append(steps, resource.TestStep{Config: initial, PlanOnly: true, ExpectNonEmptyPlan: tc.mode == deferred})
 			} else {
+				wantMode, wantConsole := "public", "false"
+				if tc.mode == deferredCustom {
+					wantMode, wantConsole = "custom", "true"
+				}
 				checks := []resource.TestCheckFunc{
 					resource.TestCheckResourceAttr(address, "id", name),
-					resource.TestCheckResourceAttr(address, "access_type", "public"),
-					resource.TestCheckResourceAttr(address, "console_access", "false"),
+					resource.TestCheckResourceAttr(address, "access_type", wantMode),
+					resource.TestCheckResourceAttr(address, "console_access", wantConsole),
 					resource.TestCheckResourceAttr(address, "vmi_access", "true"),
 				}
 				if tc.lifecycle == "" {
-					checks = append(checks, resource.TestCheckOutput("console", "false"))
+					checks = append(checks, resource.TestCheckOutput("console", wantConsole))
+				}
+				if tc.mode == deferredCustom {
+					checks = append(checks, resource.TestCheckOutput("granted", "true"))
 				}
 				steps[1].Check = resource.ComposeTestCheckFunc(checks...)
 			}

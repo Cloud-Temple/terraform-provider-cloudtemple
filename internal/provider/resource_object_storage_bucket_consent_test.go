@@ -167,8 +167,8 @@ func TestObjectStorageBucketConsentTransition(t *testing.T) {
 		}
 	}
 
-	// Core may carry the old grant into configuration under ignore_changes.
-	// An unresolved access type can still withdraw it, even in that case.
+	// Keep a configured grant known while access is unresolved. Once public
+	// is known, withdraw even a grant carried over by ignore_changes.
 	for _, flag := range []cty.Value{cty.NullVal(cty.Bool), cty.True} {
 		cfg["console_access"] = flag
 		for _, mode := range []cty.Value{cty.UnknownVal(cty.String), cty.StringVal("public")} {
@@ -178,6 +178,12 @@ func TestObjectStorageBucketConsentTransition(t *testing.T) {
 				t.Fatalf("expected in-place change: diff=%v err=%v", diff, err)
 			}
 			change := diff.Attributes["console_access"]
+			if !mode.IsKnown() && flag.RawEquals(cty.True) {
+				if change != nil {
+					t.Fatalf("expected unchanged Console grant, got %+v", change)
+				}
+				continue
+			}
 			if change == nil || change.NewComputed != !mode.IsKnown() || (mode.IsKnown() && change.New != "false") {
 				t.Fatalf("mode=%s flag=%s: unexpected Console plan %+v", mode.GoString(), flag.GoString(), change)
 			}

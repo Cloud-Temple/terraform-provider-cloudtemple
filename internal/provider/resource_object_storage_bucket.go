@@ -201,8 +201,10 @@ func resourceBucket() *schema.Resource {
 				return nil
 			}
 			if !diff.NewValueKnown("access_type") {
-				if old == true {
-					// Public would revoke it. Do not promise true to consumers.
+				// Defer only a grant omitted from the effective configuration.
+				// Core may supply the prior true under ignore_changes. The
+				// public branch below clears it once the mode resolves.
+				if old == true && bucketConsentAttribute(diff.GetRawConfig(), "console_access").IsNull() {
 					return diff.SetNewComputed("console_access")
 				}
 				return nil
