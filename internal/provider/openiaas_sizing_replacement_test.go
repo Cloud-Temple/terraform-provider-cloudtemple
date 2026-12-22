@@ -109,7 +109,7 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 		cpu, cores, priorCores  int
 		wantError, wantCreation bool
 	}{
-		{name: "rename with ignored cores", trigger: "rename", cpu: 4, cores: 4, priorCores: 2},
+		{name: "rename with ignored cores", trigger: "rename", cpu: 4, cores: 4, priorCores: 2, ignored: "num_cores_per_socket, secure_boot, boot_firmware"},
 		{name: "explicit template replacement", trigger: "template", cores: 1, wantCreation: true},
 		{name: "omitted template replacement", trigger: "template", wantCreation: true},
 		{name: "invalid declared replacement", trigger: "template", cores: 4, wantError: true},
@@ -171,12 +171,15 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 				}
 				r.ReadContext = func(context.Context, *schema.ResourceData, interface{}) diag.Diagnostics { return nil }
 				r.UpdateContext = func(_ context.Context, d *schema.ResourceData, _ interface{}) diag.Diagnostics {
-					live := &client.OpenIaaSVirtualMachine{Name: "sizing-test", CPU: 4, Memory: 1024, NumCoresPerSocket: tc.priorCores}
+					live := &client.OpenIaaSVirtualMachine{Name: "sizing-test", CPU: 4, Memory: 1024, NumCoresPerSocket: tc.priorCores, BootFirmware: "bios"}
 					desired := openIaasVMDesiredPropertiesFromResourceData(d)
 					patch, changed, reboot := buildOpenIaasVMPropertiesPatch(live, desired)
 					changed, reboot = forceOpenIaasSizingReassert(patch, desired, openIaasVMForcedFields(d), changed, reboot)
 					if !changed || patch.Name != "renamed" || patch.NumCoresPerSocket != 0 || reboot {
 						return diag.Errorf("rename must leave ignored topology alone: name=%q cores=%d reboot=%t", patch.Name, patch.NumCoresPerSocket, reboot)
+					}
+					if patch.SecureBoot != nil || patch.BootFirmware != "" {
+						return diag.Errorf("rename changed ignored boot settings: firmware=%q secureBoot present=%t", patch.BootFirmware, patch.SecureBoot != nil)
 					}
 					record("apply", d.GetRawConfig())
 					return nil
@@ -200,6 +203,17 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 				coreConfig, extra, trigger := "", "", ""
 				if cores != 0 {
 					coreConfig = fmt.Sprintf("num_cores_per_socket = %d", cores)
+				}
+				if tc.trigger == "rename" {
+					if initial {
+						coreConfig += `
+  boot_firmware = "bios"
+  secure_boot = false`
+					} else {
+						coreConfig += `
+  boot_firmware = "uefi"
+  secure_boot = true`
+					}
 				}
 				if tc.trigger == "triggered" {
 					extra = fmt.Sprintf("resource \"terraform_data\" \"rotate\" { input = %d }\n", rotate)

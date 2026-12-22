@@ -1524,8 +1524,8 @@ type openIaasVMDesiredProperties struct {
 }
 
 // openIaasVMDesiredPropertiesFromResourceData extracts the desired VM
-// properties and the raw-config evidence for the Optional+Computed
-// attributes.
+// properties. For Optional+Computed settings, raw config establishes
+// presence and the effective plan supplies the value after ignore_changes.
 func openIaasVMDesiredPropertiesFromResourceData(d *schema.ResourceData) openIaasVMDesiredProperties {
 	desired := openIaasVMDesiredProperties{
 		Name:             d.Get("name").(string),
@@ -1537,17 +1537,15 @@ func openIaasVMDesiredPropertiesFromResourceData(d *schema.ResourceData) openIaa
 	desired.AutoPowerOn = &autoPowerOn
 	if raw := d.GetRawConfig(); !raw.IsNull() && raw.IsKnown() {
 		if v := raw.GetAttr("secure_boot"); !v.IsNull() && v.IsKnown() {
-			secureBoot := v.True()
+			secureBoot := d.Get("secure_boot").(bool)
 			desired.SecureBoot = &secureBoot
 		}
 		if v := raw.GetAttr("num_cores_per_socket"); !v.IsNull() && v.IsKnown() {
-			// Raw config establishes intent. Only the plan reflects
-			// lifecycle.ignore_changes during apply.
 			cores := d.Get("num_cores_per_socket").(int)
 			desired.NumCoresPerSocket = &cores
 		}
 		if v := raw.GetAttr("boot_firmware"); !v.IsNull() && v.IsKnown() {
-			firmware := v.AsString()
+			firmware := d.Get("boot_firmware").(string)
 			desired.BootFirmware = &firmware
 		}
 	}
