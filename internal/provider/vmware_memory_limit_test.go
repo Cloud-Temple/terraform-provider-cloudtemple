@@ -236,9 +236,9 @@ func TestVMwareMemoryLimitRefresh(t *testing.T) {
 				state.RawState, _ = state.AttrsAsObjectValue(r.CoreConfigSchema().ImpliedType())
 			}
 			a.missing = true
-			_, diags := r.RefreshWithoutUpgrade(context.Background(), state, c)
-			if !diags.HasError() {
-				t.Fatal("disappearing metadata, including a known zero, must fail closed")
+			next, diags := r.RefreshWithoutUpgrade(context.Background(), state, c)
+			if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || next.Attributes["memory_limit"] != fmt.Sprint(limit) {
+				t.Fatalf("disappearing metadata must warn and retain the prior limit: %v %v", next, diags)
 			}
 		})
 	}
@@ -298,6 +298,7 @@ func TestVMwareMemoryLimitOmissionAndReservation(t *testing.T) {
 }
 
 func TestVMwareMemoryLimitObservedAndValidation(t *testing.T) {
+	unlimited := -1
 	for _, tc := range []struct {
 		body    string
 		value   *int
@@ -305,8 +306,12 @@ func TestVMwareMemoryLimitObservedAndValidation(t *testing.T) {
 	}{
 		{`{}`, nil, false},
 		{`{"memoryUnlimitedEnabled":false}`, nil, true},
-		{`{"memoryUnlimitedEnabled":true,"limitedMemory":0}`, nil, true},
-		{`{"limitedMemory":-1}`, nil, true},
+		{`{"memoryUnlimitedEnabled":true,"limitedMemory":0}`, &unlimited, false},
+		{`{"memoryUnlimitedEnabled":true,"limitedMemory":-1}`, &unlimited, false},
+		{`{"limitedMemory":-1}`, &unlimited, false},
+		{`{"memoryUnlimitedEnabled":false,"limitedMemory":-1}`, nil, true},
+		{`{"memoryUnlimitedEnabled":true,"limitedMemory":1048576}`, nil, true},
+		{`{"limitedMemory":-2}`, nil, true},
 	} {
 		var vm client.VirtualMachine
 		if err := json.Unmarshal([]byte(tc.body), &vm); err != nil {
@@ -526,7 +531,8 @@ func TestVMwareMemoryLimitRemovedMissingMetadata(t *testing.T) {
 		t.Run(fmt.Sprint("cloud-init=", cloudInit), func(t *testing.T) {
 			r := resourceVirtualMachine()
 			prior := map[string]interface{}{"memory_limit": g4}
-			cfg := memoryLimitTestConfig() // memory_limit deliberately removed
+			cfg := memoryLimitTestConfig() // memory_limit removed, reservation still managed
+			prior["memory_reservation"], cfg["memory_reservation"] = g2, g2
 			if cloudInit {
 				prior["cloud_init"] = map[string]interface{}{"user-data": "b2xk"}
 				cfg["cloud_init"] = map[string]interface{}{"user-data": "bmV3"}
@@ -544,5 +550,37 @@ func TestVMwareMemoryLimitRemovedMissingMetadata(t *testing.T) {
 				t.Fatalf("preflight must preserve prior state: %v", next)
 			}
 		})
+	}
+}
+
+func TestVMwareMemoryLimitUnrelatedUpdateWithoutMetadata(t *testing.T) {
+	r := resourceVirtualMachine()
+	state := memoryLimitTestState(t, r, map[string]any{"memory_limit": g4})
+	cfg := memoryLimitTestConfig()
+	cfg["expose_hardware_virtualization"] = true
+	a := &memoryLimitAPI{missing: true}
+	next, diags := r.Apply(context.Background(), state, memoryLimitTestPlan(t, r, state, cfg), a.client(t))
+	if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || len(a.patches) != 1 || next.Attributes["memory_limit"] != fmt.Sprint(g4) {
+		t.Fatalf("unrelated update should retain limit and warn: %v %v %v", next, diags, a.patches)
+	}
+	for _, field := range []string{"memoryReservation", "limitedMemory", "memoryUnlimitedEnabled"} {
+		if _, ok := a.patches[0][field]; ok {
+			t.Errorf("unrequested allocation field: %s", field)
+		}
+	}
+}
+
+func TestVMwareMemoryLimitUnmanagedAnomaly(t *testing.T) {
+	for _, prior := range []map[string]any{nil, {"memory_limit": g2}} {
+		r := resourceVirtualMachine()
+		state := memoryLimitTestState(t, r, prior)
+		a := &memoryLimitAPI{contradiction: true}
+		next, diags := r.RefreshWithoutUpgrade(context.Background(), state, a.client(t))
+		if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || !strings.Contains(diags[0].Summary, "memory_limit") {
+			t.Fatalf("unmanaged refresh must warn: %v", diags)
+		}
+		if next.Attributes["memory_limit"] != state.Attributes["memory_limit"] {
+			t.Fatalf("changed limit despite invalid observation: %v", next)
+		}
 	}
 }

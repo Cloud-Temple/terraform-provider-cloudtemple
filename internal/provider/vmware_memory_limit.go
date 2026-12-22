@@ -70,20 +70,24 @@ func vmwareMemoryLimitDiff(_ context.Context, d *schema.ResourceDiff, _ interfac
 	return nil
 }
 
-// The API omits the boolean for a finite limit and omits the byte count for
-// unlimited. Absence of both is an older/partial response, never unlimited.
+// An explicit unlimited flag can accompany an empty byte count (0 or -1).
+// Without the flag, only -1 means unlimited. Zero alone is a finite zero.
+// Absence of both fields is never evidence of unlimited memory.
 func vmwareObservedMemoryLimit(vm *client.VirtualMachine) (*int, error) {
 	if vm == nil {
 		return nil, fmt.Errorf("cannot read memory_limit from an absent virtual machine")
 	}
 	if vm.MemoryUnlimitedEnabled != nil && *vm.MemoryUnlimitedEnabled {
-		if vm.LimitedMemory != nil {
-			return nil, fmt.Errorf("inconsistent memory limit response: both unlimited and limited memory are present")
+		if vm.LimitedMemory != nil && *vm.LimitedMemory != 0 && *vm.LimitedMemory != -1 {
+			return nil, fmt.Errorf("inconsistent memory limit response: unlimited conflicts with limitedMemory")
 		}
 		limit := -1
 		return &limit, nil
 	}
 	if vm.LimitedMemory != nil {
+		if *vm.LimitedMemory == -1 && vm.MemoryUnlimitedEnabled == nil {
+			return vm.LimitedMemory, nil
+		}
 		if *vm.LimitedMemory < 0 {
 			return nil, fmt.Errorf("invalid negative limitedMemory in the API response")
 		}
@@ -168,6 +172,12 @@ func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live 
 	if err != nil {
 		return false, err
 	}
+	configuredReservation := vmwareRawAttribute(d.GetRawConfig(), "memory_reservation")
+	if desired == nil && configuredReservation.IsNull() {
+		// This apply sends neither allocation field. The final read reports
+		// any missing or inconsistent metadata without inventing a value.
+		return false, nil
+	}
 	observed, err := vmwareReadMemoryLimit(ctx, d, live)
 	if err != nil {
 		return false, err
@@ -180,7 +190,6 @@ func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live 
 		effective = desired
 	}
 	reservation := live.MemoryReservation
-	configuredReservation := vmwareRawAttribute(d.GetRawConfig(), "memory_reservation")
 	if configuredReservation.IsKnown() && !configuredReservation.IsNull() {
 		n := d.Get("memory_reservation").(int)
 		reservation = &n

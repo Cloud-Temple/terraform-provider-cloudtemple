@@ -123,7 +123,7 @@ func resourceVirtualMachine() *schema.Resource {
 				Type:        schema.TypeList,
 				MaxItems:    1,
 				Optional:    true,
-				Description: "Customizes a virtual machine's guest operating system. (VMWare Tools has to be installed)",
+				Description: "Customizes the guest operating system using VMware Tools. Applying a change to this block, even just the Windows administrator password, powers off a running VM and reruns guest customization regardless of `allow_vm_restart`. Schedule downtime. To keep the current guest settings on an existing VM, use `lifecycle { ignore_changes = [customize] }` and check the plan. This ignores all updates to the block, including password changes. A valid configuration is still required and is used on creation.",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"network_config": {
@@ -332,14 +332,14 @@ func resourceVirtualMachine() *schema.Resource {
 			},
 			"memory_limit": {
 				Type:         schema.TypeInt,
-				Description:  "Memory limit in bytes, or -1 for unlimited memory. Finite limits must be positive multiples of 1048576 (one MiB) and at least the memory reservation. When omitted, preserves the existing limit and reads it from the platform. This does not change the configured RAM (memory) or guaranteed RAM (memory_reservation).",
+				Description:  "Memory limit in bytes, or -1 for unlimited memory. Finite limits must be positive multiples of 1048576 (one MiB) and at least the memory reservation. When omitted, the provider reads the platform limit and leaves it out of sizing requests. If refresh cannot verify the limit, check the warning and the actual VM settings before relying on the previous value. This does not change the configured RAM (memory) or guaranteed RAM (memory_reservation).",
 				Optional:     true,
 				Computed:     true,
 				ValidateFunc: validateVMwareMemoryLimit,
 			},
 			"memory_reservation": {
 				Type:        schema.TypeInt,
-				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. When omitted, preserves the existing reservation; set 0 explicitly to clear it.",
+				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. If omitted, the sizing request leaves out the reservation, including when deploying from a clone, content library or marketplace image. A source reservation may carry over. Terraform does not refresh this value. Check it on the platform and set `0` explicitly to clear it.",
 				Optional:    true,
 			},
 			"cpu": {
@@ -1509,7 +1509,16 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 
 	memoryLimit, err := vmwareReadMemoryLimit(ctx, d, vm)
 	if err != nil {
-		return diag.FromErr(err)
+		if !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull() {
+			return diag.FromErr(err)
+		}
+		// Standalone refresh has no configuration. A computed value in
+		// prior state does not establish that the operator manages it.
+		diags = append(diags, diag.Diagnostic{
+			Severity: diag.Warning,
+			Summary:  "Unable to refresh memory_limit",
+			Detail:   fmt.Sprintf("%s. Terraform kept the previous value, if any. Check the VM memory settings before relying on this plan. Applying a configured limit requires readable metadata.", err),
+		})
 	}
 
 	// Normaliser le power state pour qu'il soit cohérent avec l'entrée
@@ -1971,9 +1980,9 @@ func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any,
 
 	if !customizing && d.HasChange("cloud_init") {
 		// Cloud-init may stop the VM and mutate vApp properties before its
-		// final read. Validate managed/previously observed allocation first.
+		// final read. Validate configured allocation first.
 		if !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull() ||
-			!vmwareRawAttribute(d.GetRawConfig(), "memory_reservation").IsNull() || vmwarePriorMemoryLimit(d) != nil {
+			!vmwareRawAttribute(d.GetRawConfig(), "memory_reservation").IsNull() {
 			live, err := c.Compute().VirtualMachine().Read(ctx, d.Id())
 			if err != nil {
 				return refuseBeforeAnyMutation(d, diag.Errorf("failed to read memory allocation before cloud_init update: %s", err))
