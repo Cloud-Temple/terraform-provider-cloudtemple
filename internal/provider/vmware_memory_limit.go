@@ -165,6 +165,26 @@ func vmwareReadMemoryLimit(ctx context.Context, d *schema.ResourceData, vm *clie
 	return observed, nil
 }
 
+// Only write a reservation on creation or an explicit change. An unchanged
+// declaration can differ from the live reservation, which is not refreshed.
+func vmwareReservationToApply(d *schema.ResourceData) *int {
+	v := vmwareRawAttribute(d.GetRawConfig(), "memory_reservation")
+	if v.IsNull() || !v.IsKnown() {
+		return nil
+	}
+	if !d.IsNewResource() && !d.HasChange("memory_reservation") {
+		// SDKv2 collapses null and zero in GetChange. An explicit reset of
+		// an inherited reservation is visible in the effective plan only.
+		prior := vmwareRawAttribute(d.GetRawState(), "memory_reservation")
+		planned := vmwareRawAttribute(d.GetRawPlan(), "memory_reservation")
+		if !prior.IsNull() || planned.IsNull() || !planned.IsKnown() {
+			return nil
+		}
+	}
+	reservation := d.Get("memory_reservation").(int)
+	return &reservation
+}
+
 // Validate the resulting allocation using explicit intent plus authoritative
 // live values. This also covers a reservation increase with an omitted limit.
 func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live *client.VirtualMachine) (bool, error) {
@@ -172,8 +192,8 @@ func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live 
 	if err != nil {
 		return false, err
 	}
-	configuredReservation := vmwareRawAttribute(d.GetRawConfig(), "memory_reservation")
-	if desired == nil && configuredReservation.IsNull() {
+	reservation := vmwareReservationToApply(d)
+	if desired == nil && reservation == nil {
 		// This apply sends neither allocation field. The final read reports
 		// any missing or inconsistent metadata without inventing a value.
 		return false, nil
@@ -182,19 +202,17 @@ func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live 
 	if err != nil {
 		return false, err
 	}
-	if desired != nil && observed == nil {
-		return false, fmt.Errorf("the API did not return memory limit metadata; refusing to change memory_limit")
+	if observed == nil {
+		return false, fmt.Errorf("the API did not return memory limit metadata; refusing to change the memory allocation")
 	}
 	effective := observed
 	if desired != nil {
 		effective = desired
 	}
-	reservation := live.MemoryReservation
-	if configuredReservation.IsKnown() && !configuredReservation.IsNull() {
-		n := d.Get("memory_reservation").(int)
-		reservation = &n
+	if reservation == nil {
+		reservation = live.MemoryReservation
 	}
-	if effective != nil && *effective >= 0 {
+	if *effective >= 0 {
 		if desired != nil && reservation == nil {
 			return false, fmt.Errorf("the API did not return memoryReservation; cannot validate memory_limit safely")
 		}
@@ -206,11 +224,7 @@ func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live 
 }
 
 func vmwareSetMemoryAllocationRequest(d *schema.ResourceData, req *client.UpdateVirtualMachineRequest) {
-	reservation := vmwareRawAttribute(d.GetRawConfig(), "memory_reservation")
-	if reservation.IsKnown() && !reservation.IsNull() {
-		value := d.Get("memory_reservation").(int)
-		req.MemoryReservation = &value
-	}
+	req.MemoryReservation = vmwareReservationToApply(d)
 	if limit, err := vmwareConfiguredMemoryLimit(d); err == nil && limit != nil {
 		unlimited := *limit == -1
 		req.MemoryUnlimitedEnabled = &unlimited

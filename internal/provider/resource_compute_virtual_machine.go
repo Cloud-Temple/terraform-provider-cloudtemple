@@ -339,7 +339,7 @@ func resourceVirtualMachine() *schema.Resource {
 			},
 			"memory_reservation": {
 				Type:        schema.TypeInt,
-				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. If omitted, the sizing request leaves out the reservation, including when deploying from a clone, content library or marketplace image. A source reservation may carry over. Terraform does not refresh this value. Check it on the platform and set `0` explicitly to clear it.",
+				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. If omitted, the sizing request leaves out the reservation, including when deploying from a clone, content library or marketplace image. A source reservation may carry over. The provider sends an explicit reservation at creation or when the value changes. These writes require readable memory limit metadata. Terraform does not refresh this value. To clear a reservation, set `0` explicitly and verify the result on the platform. Terraform may plan no change when switching from an omitted value to zero.",
 				Optional:    true,
 			},
 			"cpu": {
@@ -954,12 +954,12 @@ Test mode creates temporary virtual machines for development or testing, snapsho
 				oldMem, newMem := planInt("memory")
 				oldCPU, newCPU := planInt("cpu")
 				oldCores, newCores := planInt("num_cores_per_socket")
-				oMemHA, _ := d.GetChange("memory_hot_add_enabled")
-				oCPUHA, _ := d.GetChange("cpu_hot_add_enabled")
+				oMemHA, nMemHA := d.GetChange("memory_hot_add_enabled")
+				oCPUHA, nCPUHA := d.GetChange("cpu_hot_add_enabled")
 				oCPUHR, _ := d.GetChange("cpu_hot_remove_enabled")
 				raw := d.GetRawConfig()
-				_, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", oMemHA.(bool))
-				_, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", oCPUHA.(bool))
+				_, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", nMemHA.(bool), oMemHA.(bool))
+				_, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", nCPUHA.(bool), oCPUHA.(bool))
 				if vmwareNeedsPowerCycle(vmwareSizingChange{
 					running:          true,
 					curMem:           oldMem,
@@ -1517,7 +1517,7 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 		diags = append(diags, diag.Diagnostic{
 			Severity: diag.Warning,
 			Summary:  "Unable to refresh memory_limit",
-			Detail:   fmt.Sprintf("%s. Terraform kept the previous value, if any. Check the VM memory settings before relying on this plan. Applying a configured limit requires readable metadata.", err),
+			Detail:   fmt.Sprintf("%s. Terraform kept the previous value, if any. Check the VM memory settings before relying on this plan. Readable limit metadata is required for a configured limit or a new or changed reservation.", err),
 		})
 	}
 
@@ -1739,20 +1739,14 @@ func vmwareSizingNeedsPatch(memory, cpu, cores int, memHotAdd, cpuHotAdd, cpuHot
 		reservationChanged || exposeChanged || bootChanged
 }
 
-// resolveVMwareBoolFromConfig returns the value to use for an Optional bool that
-// is also reported by the API: the explicitly configured value when the user set
-// it, otherwise the live value (so an omitted flag is never pushed as a spurious
-// change). changed reports an explicit value that differs from live.
-func resolveVMwareBoolFromConfig(raw cty.Value, attr string, live bool) (value, changed bool) {
-	if raw.IsNull() || !raw.IsKnown() {
-		return live, false
-	}
-	v := raw.GetAttr(attr)
+// Raw config establishes presence. Only the planned value reflects ignore_changes.
+// Keep the live value for omitted flags, even on unrelated sizing updates.
+func resolveVMwareBoolFromConfig(raw cty.Value, attr string, planned, live bool) (value, changed bool) {
+	v := vmwareRawAttribute(raw, attr)
 	if !v.IsKnown() || v.IsNull() {
 		return live, false
 	}
-	cfg := v.True()
-	return cfg, cfg != live
+	return planned, planned != live
 }
 
 // vmwareBuildSizingRequest assembles the VMware update payload. Sizing and hot
@@ -1816,7 +1810,7 @@ func vmwareCreateSizingPatch(ctx context.Context, c *client.Client, d *schema.Re
 	dCores := d.Get("num_cores_per_socket").(int)
 	var live *client.VirtualMachine
 	limitConfigured := !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull()
-	allocationConfigured := limitConfigured || !vmwareRawAttribute(d.GetRawConfig(), "memory_reservation").IsNull()
+	allocationConfigured := limitConfigured || vmwareReservationToApply(d) != nil
 	if dMemory == 0 || dCPU == 0 || dCores == 0 || allocationConfigured {
 		var rerr error
 		live, rerr = c.Compute().VirtualMachine().Read(ctx, d.Id())
@@ -1863,12 +1857,12 @@ func vmwareUpdateSizing(ctx context.Context, c *client.Client, d *schema.Resourc
 		return false, diag.Errorf("%s", rerr)
 	}
 	raw := d.GetRawConfig()
-	memHotAdd, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", live.MemoryHotAddEnabled)
-	cpuHotAdd, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", live.CpuHotAddEnabled)
-	cpuHotRemove, _ := resolveVMwareBoolFromConfig(raw, "cpu_hot_remove_enabled", live.CpuHotRemoveEnabled)
+	memHotAdd, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", d.Get("memory_hot_add_enabled").(bool), live.MemoryHotAddEnabled)
+	cpuHotAdd, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", d.Get("cpu_hot_add_enabled").(bool), live.CpuHotAddEnabled)
+	cpuHotRemove, _ := resolveVMwareBoolFromConfig(raw, "cpu_hot_remove_enabled", d.Get("cpu_hot_remove_enabled").(bool), live.CpuHotRemoveEnabled)
 
 	if !limitChanged && !vmwareSizingNeedsPatch(memory, cpu, cores, memHotAdd, cpuHotAdd, cpuHotRemove, live,
-		d.HasChange("memory_reservation"), d.HasChange("expose_hardware_virtualization"), d.HasChange("boot_options")) {
+		vmwareReservationToApply(d) != nil, d.HasChange("expose_hardware_virtualization"), d.HasChange("boot_options")) {
 		return false, nil
 	}
 
@@ -1982,7 +1976,7 @@ func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any,
 		// Cloud-init may stop the VM and mutate vApp properties before its
 		// final read. Validate configured allocation first.
 		if !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull() ||
-			!vmwareRawAttribute(d.GetRawConfig(), "memory_reservation").IsNull() {
+			vmwareReservationToApply(d) != nil {
 			live, err := c.Compute().VirtualMachine().Read(ctx, d.Id())
 			if err != nil {
 				return refuseBeforeAnyMutation(d, diag.Errorf("failed to read memory allocation before cloud_init update: %s", err))

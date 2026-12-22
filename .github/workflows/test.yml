@@ -119,10 +119,10 @@ jobs:
         with:
           terraform_version: ${{ matrix.terraform }}
           terraform_wrapper: false
-      - name: Run sizing and bucket consent regressions without infrastructure access
+      - name: Run VM and bucket consent regressions without infrastructure access
         run: |
           terraform version
-          go test ./internal/provider -run '^(TestOpenIaasSizingTerraformCore|TestObjectStorageBucketConsentTerraformCore)$' -count=1 -v
+          go test ./internal/provider -run '^(TestOpenIaasSizingTerraformCore|TestObjectStorageBucketConsentTerraformCore|TestVMwareIgnoredHotFlagsTerraformCore)$' -count=1 -v
 
   generate:
     runs-on: ubuntu-latest

@@ -109,25 +109,25 @@ func Test_397_ResolveBoolFromConfig(t *testing.T) {
 		return cty.ObjectVal(map[string]cty.Value{"f": v})
 	}
 	t.Run("explicite true, live false => (true, changed)", func(t *testing.T) {
-		v, ch := resolveVMwareBoolFromConfig(objWith(cty.BoolVal(true)), "f", false)
+		v, ch := resolveVMwareBoolFromConfig(objWith(cty.BoolVal(true)), "f", true, false)
 		if !v || !ch {
 			t.Fatalf("got (%v,%v), want (true,true)", v, ch)
 		}
 	})
 	t.Run("explicite false, live false => (false, unchanged)", func(t *testing.T) {
-		v, ch := resolveVMwareBoolFromConfig(objWith(cty.BoolVal(false)), "f", false)
+		v, ch := resolveVMwareBoolFromConfig(objWith(cty.BoolVal(false)), "f", false, false)
 		if v || ch {
 			t.Fatalf("got (%v,%v), want (false,false)", v, ch)
 		}
 	})
 	t.Run("absent (null attr), live true => adopte live, unchanged", func(t *testing.T) {
-		v, ch := resolveVMwareBoolFromConfig(objWith(cty.NullVal(cty.Bool)), "f", true)
+		v, ch := resolveVMwareBoolFromConfig(objWith(cty.NullVal(cty.Bool)), "f", false, true)
 		if !v || ch {
 			t.Fatalf("got (%v,%v), want (true,false)", v, ch)
 		}
 	})
 	t.Run("config nulle => adopte live, unchanged", func(t *testing.T) {
-		v, ch := resolveVMwareBoolFromConfig(cty.NullVal(cty.Object(map[string]cty.Type{"f": cty.Bool})), "f", true)
+		v, ch := resolveVMwareBoolFromConfig(cty.NullVal(cty.Object(map[string]cty.Type{"f": cty.Bool})), "f", false, true)
 		if !v || ch {
 			t.Fatalf("got (%v,%v), want (true,false)", v, ch)
 		}

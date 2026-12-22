@@ -89,7 +89,7 @@ type memoryLimitAPI struct {
 	missing, contradiction bool
 	outcome                string
 	patches                []map[string]interface{}
-	reads, powers          int
+	reads, powers, renames int
 }
 
 func (a *memoryLimitAPI) client(t *testing.T) *client.Client {
@@ -106,6 +106,9 @@ func (a *memoryLimitAPI) client(t *testing.T) *client.Client {
 			vm := map[string]interface{}{"id": "vm-1", "name": "vm", "powerState": "running", "memory": g2, "cpu": 2, "numCoresPerSocket": 1,
 				"memoryReservation": a.reservation, "datacenter": map[string]string{"id": "11111111-1111-1111-1111-111111111111"},
 				"hostCluster": map[string]string{"id": "22222222-2222-2222-2222-222222222222"}, "operatingSystemMoref": "ubuntu64Guest"}
+			if a.renames > 0 {
+				vm["name"] = "new-name"
+			}
 			if !a.missing {
 				if a.limit == -1 {
 					vm["memoryUnlimitedEnabled"] = true
@@ -150,6 +153,12 @@ func (a *memoryLimitAPI) client(t *testing.T) *client.Client {
 				fmt.Fprint(w, `{"id":"act-1","state":{"completed":{}}}`)
 			}
 		case "PATCH /compute/v1/vcenters/virtual_machines/rename":
+			if a.outcome == "rename" {
+				a.renames++
+				w.Header().Set("Location", "act-1")
+				w.WriteHeader(http.StatusCreated)
+				return
+			}
 			if a.outcome != "later rename failed" {
 				t.Error("unexpected rename")
 			}
@@ -526,28 +535,59 @@ func TestVMwareMemoryLimitLaterFailureKeepsObservedChanges(t *testing.T) {
 	}
 }
 
-func TestVMwareMemoryLimitRemovedMissingMetadata(t *testing.T) {
-	for _, cloudInit := range []bool{false, true} {
-		t.Run(fmt.Sprint("cloud-init=", cloudInit), func(t *testing.T) {
+func TestVMwareMemoryLimitReservationMetadata(t *testing.T) {
+	for _, test := range []string{"rename", "hardware", "change reservation", "create reservation", "limit below live reservation"} {
+		t.Run(test, func(t *testing.T) {
 			r := resourceVirtualMachine()
-			prior := map[string]interface{}{"memory_limit": g4}
-			cfg := memoryLimitTestConfig() // memory_limit removed, reservation still managed
-			prior["memory_reservation"], cfg["memory_reservation"] = g2, g2
-			if cloudInit {
-				prior["cloud_init"] = map[string]interface{}{"user-data": "b2xk"}
-				cfg["cloud_init"] = map[string]interface{}{"user-data": "bmV3"}
-				cfg["allow_vm_restart"] = true
-			} else {
+			state := memoryLimitTestState(t, r, map[string]any{"memory_limit": g4, "memory_reservation": g1})
+			cfg := memoryLimitTestConfig()
+			cfg["memory_reservation"] = g1
+			a := &memoryLimitAPI{missing: true, reservation: g1}
+			switch test {
+			case "rename":
+				a.outcome = "rename"
+				cfg["name"] = "new-name"
+			case "hardware":
+				a.contradiction = true
 				cfg["expose_hardware_virtualization"] = true
+			case "change reservation":
+				cfg["memory_reservation"] = g2
+			case "create reservation":
+				state = &terraform.InstanceState{}
+				r.CreateWithoutTimeout = func(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
+					d.SetId("vm-1")
+					return vmwareCreateSizingPatch(ctx, getClient(meta), d)
+				}
+			case "limit below live reservation":
+				a.missing = false
+				a.limit = g4
+				a.reservation = g4
+				cfg["memory_limit"] = g2
 			}
-			state := memoryLimitTestState(t, r, prior)
-			a := &memoryLimitAPI{missing: true}
 			next, diags := r.Apply(context.Background(), state, memoryLimitTestPlan(t, r, state, cfg), a.client(t))
-			if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), "memory limit metadata") || len(a.patches) != 0 || a.powers != 0 {
-				t.Fatalf("known limit with missing metadata must stop before mutation: %v", diags)
+			if test == "change reservation" || test == "create reservation" || test == "limit below live reservation" {
+				want := "memory limit metadata"
+				if test == "limit below live reservation" {
+					want = "effective memory reservation"
+				}
+				if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), want) || len(a.patches) != 0 || a.powers != 0 {
+					t.Fatalf("unsafe allocation: %v patches=%v", diags, a.patches)
+				}
+				return
 			}
-			if next.Attributes["memory_limit"] != fmt.Sprint(g4) || next.Attributes["power_state"] != "on" {
-				t.Fatalf("preflight must preserve prior state: %v", next)
+			if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || a.powers != 0 || next.Attributes["memory_limit"] != fmt.Sprint(g4) || next.Attributes["memory_reservation"] != fmt.Sprint(g1) {
+				t.Fatalf("unrelated update should retain allocation and warn: %v %v", next, diags)
+			}
+			if test == "rename" && (a.renames != 1 || len(a.patches) != 0 || next.Attributes["name"] != "new-name") {
+				t.Fatalf("expected only a rename: %v %v", next, a.patches)
+			}
+			if test == "hardware" {
+				if len(a.patches) != 1 {
+					t.Fatalf("missing hardware update: %v", a.patches)
+				}
+				if _, sent := a.patches[0]["memoryReservation"]; sent {
+					t.Fatal("unrelated update resent an unchanged reservation")
+				}
 			}
 		})
 	}
