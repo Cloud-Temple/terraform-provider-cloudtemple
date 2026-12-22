@@ -19,8 +19,8 @@ import (
 func resourceOpenIaasVirtualMachine() *schema.Resource {
 	return &schema.Resource{
 		Description: "Create and manage virtual machines over an Open IaaS infrastructure.\n\n" +
-			"CPU and memory must be positive. Known, explicitly declared cpu and num_cores_per_socket values are validated before lifecycle.ignore_changes: cpu must be a multiple of num_cores_per_socket. " +
-			"Resolved creation topology is also validated, including replacements requested with -replace or replace_triggered_by. Existing-VM plans defer effective topology checks to the API because they may be intermediate replacement plans. " +
+			"CPU and memory must be positive. Known, explicitly declared `cpu` and `num_cores_per_socket` values are validated before `lifecycle.ignore_changes`. The `cpu` value must be a multiple of `num_cores_per_socket`. " +
+			"Resolved creation topology is also validated, including replacements requested with `-replace` or `replace_triggered_by`. Existing-VM plans defer effective topology checks to the API because they may be intermediate replacement plans. " +
 			"Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. " +
 			"These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.",
 
@@ -71,7 +71,7 @@ func resourceOpenIaasVirtualMachine() *schema.Resource {
 			},
 			"cpu": {
 				Type:         schema.TypeInt,
-				Description:  "The number of virtual CPUs (at least 1). Must be a multiple of num_cores_per_socket when that argument is configured. The backend validates the host capacity limit. Note: Changing this value for a running VM will cause it to be powered off and back on.",
+				Description:  "The number of virtual CPUs (at least 1). Must be a multiple of `num_cores_per_socket` when that argument is configured. The backend validates the host capacity limit. Note: Changing this value for a running VM will cause it to be powered off and back on.",
 				Required:     true,
 				ValidateFunc: validation.IntAtLeast(1),
 			},
@@ -1541,9 +1541,10 @@ func openIaasVMDesiredPropertiesFromResourceData(d *schema.ResourceData) openIaa
 			desired.SecureBoot = &secureBoot
 		}
 		if v := raw.GetAttr("num_cores_per_socket"); !v.IsNull() && v.IsKnown() {
-			cores, _ := v.AsBigFloat().Int64()
-			coresInt := int(cores)
-			desired.NumCoresPerSocket = &coresInt
+			// Raw config establishes intent. Only the plan reflects
+			// lifecycle.ignore_changes during apply.
+			cores := d.Get("num_cores_per_socket").(int)
+			desired.NumCoresPerSocket = &cores
 		}
 		if v := raw.GetAttr("boot_firmware"); !v.IsNull() && v.IsKnown() {
 			firmware := v.AsString()
