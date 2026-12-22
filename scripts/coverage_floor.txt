@@ -38,5 +38,6 @@ internal/client 24.8
 # raise the provider floor to 35.4%, including without the optional CLI test.
 # v1.14.0 #568: bucket consent create, refresh, update and rollback tests.
 # v1.14.0 #568: credential-free bucket transition plans, also without Terraform CLI.
-internal/provider 36.0
+# PR #571: lock the Linux RC baseline. The new tests also pass without Terraform CLI.
+internal/provider 39.1
 internal/provider/helpers 70.9
