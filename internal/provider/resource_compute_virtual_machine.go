@@ -339,7 +339,7 @@ func resourceVirtualMachine() *schema.Resource {
 			},
 			"memory_reservation": {
 				Type:        schema.TypeInt,
-				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. If omitted, the sizing request leaves out the reservation, including when deploying from a clone, content library or marketplace image. A source reservation may carry over. The provider sends an explicit reservation at creation or when the value changes. These writes require readable memory limit metadata. Terraform does not refresh this value. To clear a reservation, set `0` explicitly and verify the result on the platform. Terraform may plan no change when switching from an omitted value to zero.",
+				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. If omitted, the sizing request leaves out the reservation, including when deploying from a clone, content library or marketplace image. A source reservation may carry over. Every sizing request includes the configured reservation, even when unchanged. If the API has never reported a limit and `memory_limit` is omitted, the API validates the reservation. Contradictory limit data or a missing previously observed limit blocks reservation changes. Terraform does not refresh this value. To clear a reservation, set `0` explicitly and verify the result on the platform. Terraform may plan no change when switching from an omitted value to zero.",
 				Optional:    true,
 			},
 			"cpu": {
@@ -1146,8 +1146,8 @@ func resolveVMwareUpdateSizing(dMemory, dCPU, dCores int, live *client.VirtualMa
 
 func computeVirtualMachineCreate(ctx context.Context, d *schema.ResourceData, meta any) (diags diag.Diagnostics) {
 	c := getClient(meta)
-	ctx, recoverMemoryLimit := vmwareTrackMemoryLimit(ctx, d, c)
-	defer recoverMemoryLimit(&diags)
+	ctx, recoverMemoryAllocation := vmwareTrackMemoryAllocation(ctx, d, c)
+	defer recoverMemoryAllocation(&diags)
 
 	// Same structural guarantee as the update: a create that fails after the virtual
 	// machine exists must not leave an unapplied address recorded either.
@@ -1517,7 +1517,7 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 		diags = append(diags, diag.Diagnostic{
 			Severity: diag.Warning,
 			Summary:  "Unable to refresh memory_limit",
-			Detail:   fmt.Sprintf("%s. Terraform kept the previous value, if any. Check the VM memory settings before relying on this plan. Readable limit metadata is required for a configured limit or a new or changed reservation.", err),
+			Detail:   fmt.Sprintf("%s. Terraform kept the previous value, if any. Check the VM memory settings before relying on this plan. Resolve this warning before managing memory_limit or changing the reservation.", err),
 		})
 	}
 
@@ -1777,6 +1777,11 @@ func vmwareSendSizingPatch(ctx context.Context, c *client.Client, req *client.Up
 	if _, err := c.Activity().WaitForCompletion(ctx, activityId, getWaiterOptions(ctx)); err != nil {
 		return diag.Errorf("failed to update virtual machine, %s", err)
 	}
+	if req.MemoryReservation != nil {
+		if observation, ok := ctx.Value(vmwareAllocationContextKey{}).(*vmwareAllocationObservation); ok {
+			observation.reservationPending = false
+		}
+	}
 	return nil
 }
 
@@ -1810,7 +1815,7 @@ func vmwareCreateSizingPatch(ctx context.Context, c *client.Client, d *schema.Re
 	dCores := d.Get("num_cores_per_socket").(int)
 	var live *client.VirtualMachine
 	limitConfigured := !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull()
-	allocationConfigured := limitConfigured || vmwareReservationToApply(d) != nil
+	allocationConfigured := limitConfigured || vmwareReservationChange(d) != nil
 	if dMemory == 0 || dCPU == 0 || dCores == 0 || allocationConfigured {
 		var rerr error
 		live, rerr = c.Compute().VirtualMachine().Read(ctx, d.Id())
@@ -1862,7 +1867,7 @@ func vmwareUpdateSizing(ctx context.Context, c *client.Client, d *schema.Resourc
 	cpuHotRemove, _ := resolveVMwareBoolFromConfig(raw, "cpu_hot_remove_enabled", d.Get("cpu_hot_remove_enabled").(bool), live.CpuHotRemoveEnabled)
 
 	if !limitChanged && !vmwareSizingNeedsPatch(memory, cpu, cores, memHotAdd, cpuHotAdd, cpuHotRemove, live,
-		vmwareReservationToApply(d) != nil, d.HasChange("expose_hardware_virtualization"), d.HasChange("boot_options")) {
+		vmwareReservationChange(d) != nil, d.HasChange("expose_hardware_virtualization"), d.HasChange("boot_options")) {
 		return false, nil
 	}
 
@@ -1957,8 +1962,8 @@ func computeVirtualMachineUpdate(ctx context.Context, d *schema.ResourceData, me
 
 func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any, updatePower bool, customizing bool) (diags diag.Diagnostics) {
 	c := getClient(meta)
-	ctx, recoverMemoryLimit := vmwareTrackMemoryLimit(ctx, d, c)
-	defer recoverMemoryLimit(&diags)
+	ctx, recoverMemoryAllocation := vmwareTrackMemoryAllocation(ctx, d, c)
+	defer recoverMemoryAllocation(&diags)
 
 	// Structural state-safety guarantee: ANY error from this function rolls the
 	// unapplied inline VPC static IPs back, so no error return can record an address
@@ -1976,7 +1981,7 @@ func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any,
 		// Cloud-init may stop the VM and mutate vApp properties before its
 		// final read. Validate configured allocation first.
 		if !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull() ||
-			vmwareReservationToApply(d) != nil {
+			vmwareReservationChange(d) != nil {
 			live, err := c.Compute().VirtualMachine().Read(ctx, d.Id())
 			if err != nil {
 				return refuseBeforeAnyMutation(d, diag.Errorf("failed to read memory allocation before cloud_init update: %s", err))

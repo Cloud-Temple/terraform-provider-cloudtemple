@@ -39,6 +39,6 @@ internal/client 24.8
 # v1.14.0 #568: bucket consent create, refresh, update and rollback tests.
 # v1.14.0 #568: credential-free bucket transition plans, also without Terraform CLI.
 # PR #571: lock the Linux RC baseline. The new tests also pass without Terraform CLI.
-# PR #572: preserve the verified Linux baseline without the optional CLI tests.
-internal/provider 39.3
+# PR #572: include reservation recovery and legacy limit metadata tests without the CLI.
+internal/provider 39.5
 internal/provider/helpers 70.9
