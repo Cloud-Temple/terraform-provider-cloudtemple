@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"regexp"
@@ -32,6 +33,9 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 
 	const address = "cloudtemple_object_storage_bucket.test"
 	const ignored = "lifecycle { ignore_changes = [console_access] }"
+	const ignoredList = "lifecycle { ignore_changes = [whitelist] }"
+	const ignoredMode = "lifecycle { ignore_changes = [access_type] }"
+	const cidrs = `whitelist = ["192.0.2.0/24"]`
 	const deferred = "terraform_data.mode.output"
 	const deferredCustom = "terraform_data.custom.output"
 	const grant = "console_access = terraform_data.grant.output"
@@ -39,6 +43,8 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 		name, mode, consent, lifecycle string
 		replace, invalid               bool
 	}{
+		{"ignored whitelist retained on public", `"public"`, "", ignoredList, false, true},
+		{"ignored private mode with new whitelist", `"custom"`, cidrs, ignoredMode, false, true},
 		{"ignored omitted", `"public"`, "", ignored, false, false},
 		{"ignored false", `"public"`, "console_access = false", ignored, false, false},
 		{"ignored replacement", `"public"`, "", ignored, true, false},
@@ -51,6 +57,11 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes atomic.Int32
+			invalidWhitelist := tc.lifecycle == ignoredList || tc.lifecycle == ignoredMode
+			c := newBucketReadTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+				t.Errorf("incompatible access settings reached the API: %s %s", req.Method, req.URL.Path)
+				w.WriteHeader(http.StatusBadRequest)
+			})
 			factory := func() (*schema.Provider, error) {
 				r := resourceBucket()
 				write := func(_ context.Context, d *schema.ResourceData, _ any) diag.Diagnostics {
@@ -63,7 +74,7 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 						return diag.Errorf("unexpected consoleAccess in public request")
 					}
 					d.SetId(d.Get("name").(string))
-					// The initial private bucket has both consents. Public
+					// The initial bucket has both consents. Public
 					// access automatically withdraws only Console access.
 					for key, value := range map[string]any{
 						"console_access": req.AccessType != "public", "vmi_access": true, "tags": []any{},
@@ -75,6 +86,12 @@ func TestObjectStorageBucketConsentTerraformCore(t *testing.T) {
 					return nil
 				}
 				r.CreateContext, r.UpdateContext = write, write
+				if invalidWhitelist {
+					// Exercise the real refusal and state rollback at apply.
+					r.UpdateContext = func(ctx context.Context, d *schema.ResourceData, _ any) diag.Diagnostics {
+						return objectStorageBucketUpdate(ctx, d, c)
+					}
+				}
 				r.ReadContext = func(context.Context, *schema.ResourceData, any) diag.Diagnostics { return nil }
 				r.DeleteContext = func(_ context.Context, d *schema.ResourceData, _ any) diag.Diagnostics {
 					d.SetId("")
@@ -127,12 +144,18 @@ output "console" { value = tostring(terraform_data.consumer.output) }`
 				name = "bucket-2"
 			}
 			initial := config("bucket-1", `"private"`, "")
+			if tc.lifecycle == ignoredList {
+				initial = config("bucket-1", `"custom"`, cidrs)
+			}
 			steps := []resource.TestStep{
 				{Config: initial, Check: resource.TestCheckResourceAttr(address, "console_access", "true")},
 				{Config: config(name, tc.mode, tc.consent)},
 			}
 			if tc.invalid {
 				steps[1].ExpectError = regexp.MustCompile("console_access cannot be true")
+				if invalidWhitelist {
+					steps[1].ExpectError = regexp.MustCompile("whitelist must be empty")
+				}
 				// Restore a valid configuration for SDK cleanup.
 				steps = append(steps, resource.TestStep{Config: initial, PlanOnly: true, ExpectNonEmptyPlan: tc.mode == deferred})
 			} else {
@@ -159,7 +182,7 @@ output "console" { value = tostring(terraform_data.consumer.output) }`
 				Steps:             steps,
 			})
 			if tc.invalid && writes.Load() != 1 {
-				t.Errorf("expected only the initial private write, got %d writes", writes.Load())
+				t.Errorf("expected only the initial write, got %d writes", writes.Load())
 			}
 		})
 	}

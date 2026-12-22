@@ -171,3 +171,14 @@ func TestBucketListWhitelist(t *testing.T) {
 		}
 	})
 }
+
+func TestBucketReadRejectsPartialResponse(t *testing.T) {
+	c := newPATTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(`{"name":"bucket-1","accessType":"public"}`))
+	})
+	bucket, err := c.ObjectStorage().Bucket().Read(context.Background(), "bucket-1")
+	if bucket != nil || err == nil || !strings.Contains(err.Error(), "206") {
+		t.Fatalf("partial bucket read: %v %v", bucket, err)
+	}
+}

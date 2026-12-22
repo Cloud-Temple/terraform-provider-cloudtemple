@@ -156,7 +156,7 @@ output "pbt_bucket_02_files" {
 
 ### Required
 
-- `access_type` (String) The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry.
+- `access_type` (String) The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry. When changing access mode, check that `ignore_changes` does not retain an incompatible list or mode.
 - `name` (String) The name of the bucket. Must be alphanumeric (with hyphens and underscores) and up to 255 characters.
 
 ### Optional

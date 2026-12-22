@@ -71,7 +71,7 @@ func resourceBucket() *schema.Resource {
 			"access_type": {
 				Type:         schema.TypeString,
 				Required:     true,
-				Description:  "The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry.",
+				Description:  "The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry. When changing access mode, check that `ignore_changes` does not retain an incompatible list or mode.",
 				ValidateFunc: validation.StringInSlice([]string{"public", "private", "custom"}, false),
 			},
 			"console_access": {
@@ -243,10 +243,14 @@ func objectStorageBucketCreate(ctx context.Context, d *schema.ResourceData, meta
 	}
 
 	activity, err := c.Activity().WaitForCompletion(ctx, activityId, getWaiterOptions(ctx))
-	setIdFromActivityState(d, activity)
 	if err != nil {
+		// Preserve the existing recovery path if the wait failed after creation.
+		setIdFromActivityState(d, activity)
 		return diag.Errorf("failed to create bucket: %s", err)
 	}
+	// Like import, use the immutable endpoint name regardless of the
+	// activity result (which can be an internal ID or absent).
+	d.SetId(d.Get("name").(string))
 
 	// Configure versioning if specified
 	if v, ok := d.GetOk("versioning"); ok {
@@ -282,14 +286,36 @@ func objectStorageBucketCreate(ctx context.Context, d *schema.ResourceData, meta
 	return objectStorageBucketRead(ctx, d, meta)
 }
 
+// Older creates took their ID from the activity. Keep that ID stable, but
+// address a legacy UUID by its stored bucket name. An import has only an ID,
+// which is itself the name, even if it happens to look like a UUID.
+func bucketEndpointName(d *schema.ResourceData) string {
+	if name := d.Get("name").(string); name != "" && isUUID(d.Id()) {
+		return name
+	}
+	return d.Id()
+}
+
+// Never associate a legacy UUID with a different bucket that reused the name.
+// Check again before writes, since apply can use a saved plan without refresh.
+func readBucketByIdentity(ctx context.Context, c *client.Client, d *schema.ResourceData) (*client.Bucket, error) {
+	name := bucketEndpointName(d)
+	bucket, err := c.ObjectStorage().Bucket().Read(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if name != d.Id() && (bucket == nil || bucket.Name != name || !sameUUID(bucket.ID, d.Id())) {
+		return nil, fmt.Errorf("cannot verify bucket %q identity against its stored UUID; check read permissions and the bucket ID before retrying", name)
+	}
+	return bucket, nil
+}
+
 func objectStorageBucketRead(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := getClient(meta)
 	var diags diag.Diagnostics
 
-	// The passthrough importer sets only the ID (the bucket name); the name
-	// attribute is populated by the read below (#552).
-	name := d.Id()
-	bucket, err := c.ObjectStorage().Bucket().Read(ctx, name)
+	name := bucketEndpointName(d)
+	bucket, err := readBucketByIdentity(ctx, c, d)
 	if err != nil {
 		return diag.Errorf("failed to read bucket: %s", err)
 	}
@@ -365,8 +391,14 @@ func objectStorageBucketRead(ctx context.Context, d *schema.ResourceData, meta a
 func objectStorageBucketUpdate(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := getClient(meta)
 
+	legacy, err := verifyBucketBeforeWrite(ctx, c, d)
+	if err != nil {
+		d.Partial(true)
+		return diag.FromErr(err)
+	}
+
 	if d.HasChanges("access_type", "whitelist", "console_access", "vmi_access") {
-		if err := updateBucketAccess(ctx, c, d); err != nil {
+		if err := updateBucketAccess(ctx, c, d, legacy); err != nil {
 			// This is the first write. Keep the whole prior state on failure
 			// (#551), including absent consents in pre-#568 state. Restoring
 			// them with GetChange and Set would invent two false values.
@@ -431,9 +463,23 @@ func objectStorageBucketUpdate(ctx context.Context, d *schema.ResourceData, meta
 	return objectStorageBucketRead(ctx, d, meta)
 }
 
+// Reuse the verified legacy read for consent preservation on access updates.
+func verifyBucketBeforeWrite(ctx context.Context, c *client.Client, d *schema.ResourceData) (*client.Bucket, error) {
+	name := d.Get("name").(string)
+	if name == "" || name != bucketEndpointName(d) {
+		return nil, fmt.Errorf("cannot verify bucket identity: refresh the bucket name before applying changes")
+	}
+	if name == d.Id() {
+		return nil, nil
+	}
+	return readBucketByIdentity(ctx, c, d)
+}
+
 func objectStorageBucketDelete(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	c := getClient(meta)
-
+	if _, err := verifyBucketBeforeWrite(ctx, c, d); err != nil {
+		return diag.FromErr(err)
+	}
 	activityId, err := c.ObjectStorage().Bucket().Delete(ctx, d.Get("name").(string))
 	if err != nil {
 		return diag.Errorf("failed to delete bucket: %s", err)
@@ -460,6 +506,11 @@ func bucketConsentAttribute(raw cty.Value, key string) cty.Value {
 // explicit false is sent and lifecycle.ignore_changes is respected.
 func configuredBucketAccess(d *schema.ResourceData) (*client.UpdateWhitelistRequest, error) {
 	req := &client.UpdateWhitelistRequest{AccessType: d.Get("access_type").(string)}
+	// The final plan can retain the old list or mode under ignore_changes.
+	// Reject the inconsistent pair before either create or update sends it.
+	if req.AccessType != "custom" && len(d.Get("whitelist").([]interface{})) > 0 {
+		return nil, fmt.Errorf("whitelist must be empty when access_type is '%s'; check lifecycle.ignore_changes on whitelist and access_type", req.AccessType)
+	}
 	raw := d.GetRawConfig()
 	for _, key := range []string{"console_access", "vmi_access"} {
 		flag := bucketConsentAttribute(raw, key)
@@ -483,7 +534,7 @@ func configuredBucketAccess(d *schema.ResourceData) (*client.UpdateWhitelistRequ
 	return req, nil
 }
 
-func updateBucketAccess(ctx context.Context, c *client.Client, d *schema.ResourceData) error {
+func updateBucketAccess(ctx context.Context, c *client.Client, d *schema.ResourceData, live *client.Bucket) error {
 	req, err := configuredBucketAccess(d)
 	if err != nil {
 		return err
@@ -499,9 +550,11 @@ func updateBucketAccess(ctx context.Context, c *client.Client, d *schema.Resourc
 	// read, even when Terraform was given a saved plan.
 	needConsole := req.AccessType != "public" && req.ConsoleAccess == nil
 	if len(req.IPWhitelist) > 0 && (needConsole || req.VMIAccess == nil) {
-		live, err := buckets.Read(ctx, d.Id())
-		if err != nil {
-			return fmt.Errorf("cannot read bucket consents before sending whitelist: %w", err)
+		if live == nil {
+			live, err = readBucketByIdentity(ctx, c, d)
+			if err != nil {
+				return fmt.Errorf("cannot read bucket consents before sending whitelist: %w", err)
+			}
 		}
 		if live == nil || (needConsole && live.ConsoleAccess == nil) || (req.VMIAccess == nil && live.VMIAccess == nil) {
 			return fmt.Errorf("cannot preserve bucket consents: check bucket read permissions and the consoleAccess and vmiAccess fields in the API response")
@@ -513,7 +566,7 @@ func updateBucketAccess(ctx context.Context, c *client.Client, d *schema.Resourc
 			req.VMIAccess = live.VMIAccess
 		}
 	}
-	activityID, err := buckets.UpdateWhitelist(ctx, d.Id(), req)
+	activityID, err := buckets.UpdateWhitelist(ctx, bucketEndpointName(d), req)
 	if err != nil {
 		return err
 	}
