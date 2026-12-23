@@ -123,7 +123,7 @@ func resourceVirtualMachine() *schema.Resource {
 				Type:        schema.TypeList,
 				MaxItems:    1,
 				Optional:    true,
-				Description: "Customizes a virtual machine's guest operating system. (VMWare Tools has to be installed)",
+				Description: "Customizes the guest operating system using VMware Tools. Applying a change to this block, even just the Windows administrator password, powers off a running VM and reruns guest customization regardless of `allow_vm_restart`. Schedule downtime. To keep the current guest settings on an existing VM, use `lifecycle { ignore_changes = [customize] }` and check the plan. This ignores all updates to the block, including password changes. A valid configuration is still required and is used on creation.",
 				Elem: &schema.Resource{
 					Schema: map[string]*schema.Schema{
 						"network_config": {
@@ -203,11 +203,9 @@ func resourceVirtualMachine() *schema.Resource {
 							Elem: &schema.Resource{
 								Schema: map[string]*schema.Schema{
 									"auto_logon": {
-										Type:     schema.TypeBool,
-										Required: true,
-										Description: `
-										Flag to determine whether or not the machine automatically logs on as Administrator. See also the password property.
-										If the AutoLogon flag is set, password must not be blank or the guest customization will fail.`,
+										Type:        schema.TypeBool,
+										Required:    true,
+										Description: "Flag to determine whether or not the machine automatically logs on as Administrator.",
 									},
 									"auto_logon_count": {
 										Type:        schema.TypeInt,
@@ -220,11 +218,11 @@ func resourceVirtualMachine() *schema.Resource {
 										Description: "The time zone index for the virtual machine. Numbers correspond to time zones listed at [ Microsoft Time Zone Index Values](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms912391(v=winembedded.11)).",
 									},
 									"password": {
-										Type:     schema.TypeString,
-										Optional: true,
-										Description: `The new administrator password for the machine. To specify that the password should be set to blank (that is, no password), set the password value to NULL. Because of encryption, "" is NOT a valid value.
-										If password is set to blank and autoLogon is set, the guest customization will fail.`,
-										Sensitive: true,
+										Type:         schema.TypeString,
+										Required:     true,
+										Description:  "The required Windows administrator password. Must contain at least 8 characters and characters from at least 3 of these 5 categories: uppercase letters, lowercase letters, digits 0-9, special characters (`` " + windowsPasswordSpecialCharacters + " ``), and letters without case. Currency symbols other than the explicitly listed dollar sign do not count as special characters. Must not contain administrator or administrateur (case-insensitive). A template with a stricter local password policy can still refuse a password accepted by the API.",
+										Sensitive:    true,
+										ValidateFunc: validateWindowsPassword,
 									},
 									"domain": {
 										Type:          schema.TypeList,
@@ -332,9 +330,16 @@ func resourceVirtualMachine() *schema.Resource {
 				Computed:     true,
 				ValidateFunc: validation.IntAtLeast(1),
 			},
+			"memory_limit": {
+				Type:         schema.TypeInt,
+				Description:  "Memory limit in bytes, or -1 for unlimited memory. Finite limits must be positive multiples of 1048576 (one MiB) and at least the memory reservation. When omitted, the provider reads the platform limit and leaves it out of sizing requests. If refresh cannot verify the limit, check the warning and the actual VM settings before relying on the previous value. This does not change the configured RAM (memory) or guaranteed RAM (memory_reservation).",
+				Optional:     true,
+				Computed:     true,
+				ValidateFunc: validateVMwareMemoryLimit,
+			},
 			"memory_reservation": {
 				Type:        schema.TypeInt,
-				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines.",
+				Description: "In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. If omitted, the sizing request leaves out the reservation, including when deploying from a clone, content library or marketplace image. A source reservation may carry over. Every sizing request includes the configured reservation, even when unchanged. If the API has never reported a limit and `memory_limit` is omitted, the API validates the reservation. Contradictory limit data or a missing previously observed limit blocks reservation changes. Terraform does not refresh this value. To clear a reservation, set `0` explicitly and verify the result on the platform. Terraform may plan no change when switching from an omitted value to zero.",
 				Optional:    true,
 			},
 			"cpu": {
@@ -840,6 +845,7 @@ Test mode creates temporary virtual machines for development or testing, snapsho
 			},
 		},
 		CustomizeDiff: customdiff.All(
+			vmwareMemoryLimitDiff,
 			// Plan-time IPAM collision check. Advisory: it skips unresolved
 			// network ids, and the create/update preconditions remain the gate.
 			func(ctx context.Context, diff *schema.ResourceDiff, meta any) error {
@@ -948,12 +954,12 @@ Test mode creates temporary virtual machines for development or testing, snapsho
 				oldMem, newMem := planInt("memory")
 				oldCPU, newCPU := planInt("cpu")
 				oldCores, newCores := planInt("num_cores_per_socket")
-				oMemHA, _ := d.GetChange("memory_hot_add_enabled")
-				oCPUHA, _ := d.GetChange("cpu_hot_add_enabled")
+				oMemHA, nMemHA := d.GetChange("memory_hot_add_enabled")
+				oCPUHA, nCPUHA := d.GetChange("cpu_hot_add_enabled")
 				oCPUHR, _ := d.GetChange("cpu_hot_remove_enabled")
 				raw := d.GetRawConfig()
-				_, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", oMemHA.(bool))
-				_, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", oCPUHA.(bool))
+				_, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", nMemHA.(bool), oMemHA.(bool))
+				_, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", nCPUHA.(bool), oCPUHA.(bool))
 				if vmwareNeedsPowerCycle(vmwareSizingChange{
 					running:          true,
 					curMem:           oldMem,
@@ -1140,10 +1146,15 @@ func resolveVMwareUpdateSizing(dMemory, dCPU, dCores int, live *client.VirtualMa
 
 func computeVirtualMachineCreate(ctx context.Context, d *schema.ResourceData, meta any) (diags diag.Diagnostics) {
 	c := getClient(meta)
+	ctx, recoverMemoryAllocation := vmwareTrackMemoryAllocation(ctx, d, c)
+	defer recoverMemoryAllocation(&diags)
 
 	// Same structural guarantee as the update: a create that fails after the virtual
 	// machine exists must not leave an unapplied address recorded either.
 	defer rollbackInlineAdapterIPsOnAnyError(d, &diags)
+	if err := vmwareMemoryLimitConfigCheck(d); err != nil {
+		return refuseBeforeAnyMutation(d, diag.FromErr(err))
+	}
 
 	// #549 runtime backstop, in the spirit of the #395 one further down: the
 	// plan-time cloud_init rules all fail open on an unresolved value, and
@@ -1496,6 +1507,20 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 			})
 	}
 
+	memoryLimit, err := vmwareReadMemoryLimit(ctx, d, vm)
+	if err != nil {
+		if !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull() {
+			return diag.FromErr(err)
+		}
+		// Standalone refresh has no configuration. A computed value in
+		// prior state does not establish that the operator manages it.
+		diags = append(diags, diag.Diagnostic{
+			Severity: diag.Warning,
+			Summary:  "Unable to refresh memory_limit",
+			Detail:   fmt.Sprintf("%s. Terraform kept the previous value, if any. Check the VM memory settings before relying on this plan. Resolve this warning before managing memory_limit or changing the reservation.", err),
+		})
+	}
+
 	// Normaliser le power state pour qu'il soit cohérent avec l'entrée
 	switch vm.PowerState {
 	case "running":
@@ -1521,6 +1546,9 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 
 	// Mapper les données en utilisant la fonction helper
 	vmData := helpers.FlattenVirtualMachine(vm)
+	if memoryLimit != nil {
+		vmData["memory_limit"] = *memoryLimit
+	}
 	vmData["backup_sla_policies"] = slaPoliciesIds
 
 	// Récupérer les OS disks
@@ -1590,21 +1618,24 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 	return diags
 }
 
-// buildVMwareBootOptionsFromRaw builds the boot options payload from the
-// merged block values and the raw-config block. The three Optional+Computed
-// booleans are only carried when the raw configuration explicitly sets
-// them: a value merged through Computed is not write intent (#246 class,
-// #264 plan Lot D).
-func buildVMwareBootOptionsFromRaw(rawBlock cty.Value, block map[string]interface{}) *client.BootOptions {
+// Use configuration for presence and the effective plan for values. Reading
+// the typed plan preserves nulls that SDKv2 otherwise flattens to false or 0.
+func buildVMwareBootOptionsFromRaw(rawBlock, plannedBlock cty.Value) *client.BootOptions {
 	opts := &client.BootOptions{}
+	value := func(attr string) cty.Value {
+		if raw := rawBlock.GetAttr(attr); raw.IsNull() || !raw.IsKnown() {
+			return raw
+		}
+		return plannedBlock.GetAttr(attr)
+	}
 	setBoolIfConfigured := func(attr string, target **bool) {
-		if v := rawBlock.GetAttr(attr); v.IsKnown() && !v.IsNull() {
+		if v := value(attr); v.IsKnown() && !v.IsNull() {
 			b := v.True()
 			*target = &b
 		}
 	}
 	setIntIfConfigured := func(attr string, target **int) {
-		if v := rawBlock.GetAttr(attr); v.IsKnown() && !v.IsNull() {
+		if v := value(attr); v.IsKnown() && !v.IsNull() {
 			big, _ := v.AsBigFloat().Int64()
 			i := int(big)
 			*target = &i
@@ -1615,7 +1646,7 @@ func buildVMwareBootOptionsFromRaw(rawBlock cty.Value, block map[string]interfac
 	setBoolIfConfigured("boot_retry_enabled", &opts.BootRetryEnabled)
 	setBoolIfConfigured("enter_bios_setup", &opts.EnterBIOSSetup)
 	setBoolIfConfigured("efi_secure_boot_enabled", &opts.EFISecureBootEnabled)
-	if v := rawBlock.GetAttr("firmware"); v.IsKnown() && !v.IsNull() {
+	if v := value("firmware"); v.IsKnown() && !v.IsNull() {
 		opts.Firmware = strings.ToLower(v.AsString())
 	}
 	if opts.BootDelay == nil && opts.BootRetryDelay == nil && opts.BootRetryEnabled == nil &&
@@ -1628,24 +1659,18 @@ func buildVMwareBootOptionsFromRaw(rawBlock cty.Value, block map[string]interfac
 	return opts
 }
 
-// buildVMwareBootOptions returns the boot options payload only when the
-// boot_options block is explicitly present in the raw configuration: the
-// block is Optional+Computed, so the merged d.Get value re-pushed live
-// values on every update (the create chains into update).
 func buildVMwareBootOptions(d *schema.ResourceData) *client.BootOptions {
-	raw := d.GetRawConfig()
-	if raw.IsNull() || !raw.IsKnown() {
+	raw := vmwareRawAttribute(d.GetRawConfig(), "boot_options")
+	plan := vmwareRawAttribute(d.GetRawPlan(), "boot_options")
+	if raw.IsNull() || !raw.IsKnown() || raw.LengthInt() == 0 || plan.IsNull() || !plan.IsKnown() || plan.LengthInt() == 0 {
 		return nil
 	}
-	rawList := raw.GetAttr("boot_options")
-	if rawList.IsNull() || !rawList.IsKnown() || rawList.LengthInt() == 0 {
+	first := cty.NumberIntVal(0)
+	config, planned := raw.Index(first), plan.Index(first)
+	if config.IsNull() || !config.IsKnown() || planned.IsNull() || !planned.IsKnown() {
 		return nil
 	}
-	merged := d.Get("boot_options").([]interface{})
-	if len(merged) == 0 || merged[0] == nil {
-		return nil
-	}
-	return buildVMwareBootOptionsFromRaw(rawList.Index(cty.NumberIntVal(0)), merged[0].(map[string]interface{}))
+	return buildVMwareBootOptionsFromRaw(config, planned)
 }
 
 // vmwareSizingChange captures the current (authoritative) and desired sizing /
@@ -1711,30 +1736,23 @@ func vmwareSizingNeedsPatch(memory, cpu, cores int, memHotAdd, cpuHotAdd, cpuHot
 		reservationChanged || exposeChanged || bootChanged
 }
 
-// resolveVMwareBoolFromConfig returns the value to use for an Optional bool that
-// is also reported by the API: the explicitly configured value when the user set
-// it, otherwise the live value (so an omitted flag is never pushed as a spurious
-// change). changed reports an explicit value that differs from live.
-func resolveVMwareBoolFromConfig(raw cty.Value, attr string, live bool) (value, changed bool) {
-	if raw.IsNull() || !raw.IsKnown() {
-		return live, false
-	}
-	v := raw.GetAttr(attr)
+// Raw config establishes presence. Only the planned value reflects ignore_changes.
+// Keep the live value for omitted flags, even on unrelated sizing updates.
+func resolveVMwareBoolFromConfig(raw cty.Value, attr string, planned, live bool) (value, changed bool) {
+	v := vmwareRawAttribute(raw, attr)
 	if !v.IsKnown() || v.IsNull() {
 		return live, false
 	}
-	cfg := v.True()
-	return cfg, cfg != live
+	return planned, planned != live
 }
 
-// vmwareBuildSizingRequest assembles the VMware update payload. The VMware update
-// API always carries these fields (no omitempty), so every call is a full
-// reassertion; callers pass values already resolved against the live VM.
+// vmwareBuildSizingRequest assembles the VMware update payload. Sizing and hot
+// flags are reasserted from resolved live values; allocation and boot settings
+// are included only when explicitly configured.
 func vmwareBuildSizingRequest(d *schema.ResourceData, memory, cpu, cores int, memHotAdd, cpuHotAdd, cpuHotRemove bool) *client.UpdateVirtualMachineRequest {
 	req := &client.UpdateVirtualMachineRequest{
 		Id:                           d.Id(),
 		Ram:                          memory,
-		MemoryReservation:            d.Get("memory_reservation").(int),
 		Cpu:                          cpu,
 		CorePerSocket:                cores,
 		HotCpuAdd:                    cpuHotAdd,
@@ -1743,6 +1761,7 @@ func vmwareBuildSizingRequest(d *schema.ResourceData, memory, cpu, cores int, me
 		ExposeHardwareVirtualization: d.Get("expose_hardware_virtualization").(bool),
 	}
 	req.BootOptions = buildVMwareBootOptions(d)
+	vmwareSetMemoryAllocationRequest(d, req)
 	return req
 }
 
@@ -1754,6 +1773,11 @@ func vmwareSendSizingPatch(ctx context.Context, c *client.Client, req *client.Up
 	}
 	if _, err := c.Activity().WaitForCompletion(ctx, activityId, getWaiterOptions(ctx)); err != nil {
 		return diag.Errorf("failed to update virtual machine, %s", err)
+	}
+	if req.MemoryReservation != nil {
+		if observation, ok := ctx.Value(vmwareAllocationContextKey{}).(*vmwareAllocationObservation); ok {
+			observation.reservationPending = false
+		}
 	}
 	return nil
 }
@@ -1787,11 +1811,18 @@ func vmwareCreateSizingPatch(ctx context.Context, c *client.Client, d *schema.Re
 	dCPU := d.Get("cpu").(int)
 	dCores := d.Get("num_cores_per_socket").(int)
 	var live *client.VirtualMachine
-	if dMemory == 0 || dCPU == 0 || dCores == 0 {
+	limitConfigured := !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull()
+	allocationConfigured := limitConfigured || vmwareReservationChange(d) != nil
+	if dMemory == 0 || dCPU == 0 || dCores == 0 || allocationConfigured {
 		var rerr error
 		live, rerr = c.Compute().VirtualMachine().Read(ctx, d.Id())
 		if rerr != nil {
 			return diag.Errorf("failed to read virtual machine to resolve memory/cpu/num_cores_per_socket: %s", rerr)
+		}
+	}
+	if allocationConfigured {
+		if _, err := vmwarePrepareMemoryLimit(ctx, d, live); err != nil {
+			return diag.FromErr(err)
 		}
 	}
 	memory, cpu, cores, rerr := resolveVMwareUpdateSizing(dMemory, dCPU, dCores, live)
@@ -1818,18 +1849,22 @@ func vmwareUpdateSizing(ctx context.Context, c *client.Client, d *schema.Resourc
 	if live == nil {
 		return false, diag.Errorf("the virtual machine %s could not be read (it no longer exists or the token is not allowed to read it); refusing to update to avoid acting on unknown live state", d.Id())
 	}
+	limitChanged, err := vmwarePrepareMemoryLimit(ctx, d, live)
+	if err != nil {
+		return false, refuseBeforeAnyMutation(d, diag.FromErr(err))
+	}
 
 	memory, cpu, cores, rerr := resolveVMwareUpdateSizing(d.Get("memory").(int), d.Get("cpu").(int), d.Get("num_cores_per_socket").(int), live)
 	if rerr != nil {
 		return false, diag.Errorf("%s", rerr)
 	}
 	raw := d.GetRawConfig()
-	memHotAdd, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", live.MemoryHotAddEnabled)
-	cpuHotAdd, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", live.CpuHotAddEnabled)
-	cpuHotRemove, _ := resolveVMwareBoolFromConfig(raw, "cpu_hot_remove_enabled", live.CpuHotRemoveEnabled)
+	memHotAdd, memHotAddChanged := resolveVMwareBoolFromConfig(raw, "memory_hot_add_enabled", d.Get("memory_hot_add_enabled").(bool), live.MemoryHotAddEnabled)
+	cpuHotAdd, cpuHotAddChanged := resolveVMwareBoolFromConfig(raw, "cpu_hot_add_enabled", d.Get("cpu_hot_add_enabled").(bool), live.CpuHotAddEnabled)
+	cpuHotRemove, _ := resolveVMwareBoolFromConfig(raw, "cpu_hot_remove_enabled", d.Get("cpu_hot_remove_enabled").(bool), live.CpuHotRemoveEnabled)
 
-	if !vmwareSizingNeedsPatch(memory, cpu, cores, memHotAdd, cpuHotAdd, cpuHotRemove, live,
-		d.HasChange("memory_reservation"), d.HasChange("expose_hardware_virtualization"), d.HasChange("boot_options")) {
+	if !limitChanged && !vmwareSizingNeedsPatch(memory, cpu, cores, memHotAdd, cpuHotAdd, cpuHotRemove, live,
+		vmwareReservationChange(d) != nil, d.HasChange("expose_hardware_virtualization"), d.HasChange("boot_options")) {
 		return false, nil
 	}
 
@@ -1924,17 +1959,34 @@ func computeVirtualMachineUpdate(ctx context.Context, d *schema.ResourceData, me
 
 func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any, updatePower bool, customizing bool) (diags diag.Diagnostics) {
 	c := getClient(meta)
+	ctx, recoverMemoryAllocation := vmwareTrackMemoryAllocation(ctx, d, c)
+	defer recoverMemoryAllocation(&diags)
 
 	// Structural state-safety guarantee: ANY error from this function rolls the
 	// unapplied inline VPC static IPs back, so no error return can record an address
 	// that was never applied. See rollbackInlineAdapterIPsOnAnyError.
 	defer rollbackInlineAdapterIPsOnAnyError(d, &diags)
+	if err := vmwareMemoryLimitConfigCheck(d); err != nil {
+		return refuseBeforeAnyMutation(d, diag.FromErr(err))
+	}
 
 	if d.Id() == "" {
 		return diag.Errorf("internal error: updateVirtualMachine called without a virtual machine id")
 	}
 
 	if !customizing && d.HasChange("cloud_init") {
+		// Cloud-init may stop the VM and mutate vApp properties before its
+		// final read. Validate configured allocation first.
+		if !vmwareRawAttribute(d.GetRawConfig(), "memory_limit").IsNull() ||
+			vmwareReservationChange(d) != nil {
+			live, err := c.Compute().VirtualMachine().Read(ctx, d.Id())
+			if err != nil {
+				return refuseBeforeAnyMutation(d, diag.Errorf("failed to read memory allocation before cloud_init update: %s", err))
+			}
+			if _, err := vmwarePrepareMemoryLimit(ctx, d, live); err != nil {
+				return refuseBeforeAnyMutation(d, diag.FromErr(err))
+			}
+		}
 		return updateVMwareCloudInit(ctx, d, c)
 	}
 
@@ -2173,7 +2225,7 @@ func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any,
 	// so the read preserves its stored value, and a failure that persisted the planned
 	// address would make state == config — killing the diff and leaving the address
 	// unapplied for good. See inlineAdaptersNeedCollection.
-	configuredInlineIPs := osAdapterIPConfigured(d.GetRawConfig())
+	configuredInlineIPs := inlineAdapterIPsForApply(d)
 	if inlineAdaptersNeedCollection(d.HasChange("os_network_adapter"), configuredInlineIPs) {
 		for i, osNetworkAdapter := range d.Get("os_network_adapter").([]interface{}) {
 			if osNetworkAdapter == nil {

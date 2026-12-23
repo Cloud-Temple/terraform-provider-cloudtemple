@@ -77,6 +77,12 @@ resource "cloudtemple_compute_virtual_machine" "scratch" {
   cpu_hot_remove_enabled = true
   memory_hot_add_enabled = true
 
+  # -1 enables unlimited memory. For a finite limit, use a positive number
+  # of whole MiB in bytes, e.g. 8 * 1024 * 1024 * 1024 for 8 GiB.
+  # Omitting memory_limit preserves the existing limit. It does not change
+  # the configured RAM (memory) or the guaranteed RAM (memory_reservation).
+  memory_limit = -1
+
   datacenter_id                = data.cloudtemple_compute_virtual_datacenter.dc.id
   host_cluster_id              = data.cloudtemple_compute_host_cluster.flo.id
   datastore_cluster_id         = data.cloudtemple_compute_datastore_cluster.koukou.id
@@ -343,7 +349,7 @@ resource "cloudtemple_compute_virtual_machine" "foo" {
       auto_logon       = true
       auto_logon_count = 3
       timezone         = 105
-      password         = "azerty"
+      password         = "Replace-Me-123!"
       workgroup        = "cloudtemple"
     }
   }
@@ -389,7 +395,7 @@ resource "cloudtemple_compute_virtual_machine" "foo" {
 - `cpu` (Number) The number of CPUs to start the virtual machine with. Required when deploying from scratch (`guest_operating_system_moref`); inherited from the source and read back from the platform when omitted on clone / content library / marketplace deployments.
 - `cpu_hot_add_enabled` (Boolean) Flag that indicate if hot add of CPU is enabled or not.
 - `cpu_hot_remove_enabled` (Boolean) Flag that indicate if hot remove of CPU is enabled or not.
-- `customize` (Block List, Max: 1) Customizes a virtual machine's guest operating system. (VMWare Tools has to be installed) (see [below for nested schema](#nestedblock--customize))
+- `customize` (Block List, Max: 1) Customizes the guest operating system using VMware Tools. Applying a change to this block, even just the Windows administrator password, powers off a running VM and reruns guest customization regardless of `allow_vm_restart`. Schedule downtime. To keep the current guest settings on an existing VM, use `lifecycle { ignore_changes = [customize] }` and check the plan. This ignores all updates to the block, including password changes. A valid configuration is still required and is used on creation. (see [below for nested schema](#nestedblock--customize))
 - `datastore_cluster_id` (String)
 - `datastore_id` (String) The datastore to store the virtual machine data on. (Required when using `marketplace_item_id`)
 - `deploy_options` (Map of String)
@@ -412,7 +418,8 @@ Note: Changes to extra_config may require a virtual machine restart to take effe
 - `marketplace_item_id` (String) The ID of the marketplace item to deploy. Conflict with `clone_virtual_machine_id` and `content_library_item_id`.
 - `memory` (Number) In bytes. The quantity of memory to start the virtual machine with. Required when deploying from scratch (`guest_operating_system_moref`); inherited from the source and read back from the platform when omitted on clone / content library / marketplace deployments.
 - `memory_hot_add_enabled` (Boolean) Flag that indicate if hot add of memory is enabled or not.
-- `memory_reservation` (Number) In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines.
+- `memory_limit` (Number) Memory limit in bytes, or -1 for unlimited memory. Finite limits must be positive multiples of 1048576 (one MiB) and at least the memory reservation. When omitted, the provider reads the platform limit and leaves it out of sizing requests. If refresh cannot verify the limit, check the warning and the actual VM settings before relying on the previous value. This does not change the configured RAM (memory) or guaranteed RAM (memory_reservation).
+- `memory_reservation` (Number) In bytes. Amount of resource that is guaranteed available to the virtual machine. Reserved resources are not wasted if they are not used. If the utilization is less than the reservation, the resources can be utilized by other running virtual machines. If omitted, the sizing request leaves out the reservation, including when deploying from a clone, content library or marketplace image. A source reservation may carry over. Every sizing request includes the configured reservation, even when unchanged. If the API has never reported a limit and `memory_limit` is omitted, the API validates the reservation. Contradictory limit data or a missing previously observed limit blocks reservation changes. Terraform does not refresh this value. To clear a reservation, set `0` explicitly and verify the result on the platform. Terraform may plan no change when switching from an omitted value to zero.
 - `num_cores_per_socket` (Number) Number of cores per socket. Read back from the platform when omitted.
 - `os_disk` (Block List) OS disks created from content lib item deployment or virtual machine clone. (see [below for nested schema](#nestedblock--os_disk))
 - `os_network_adapter` (Block List) OS network adapters created from content lib item deployment or virtual machine clone. (see [below for nested schema](#nestedblock--os_network_adapter))
@@ -515,16 +522,14 @@ Optional:
 
 Required:
 
-- `auto_logon` (Boolean) Flag to determine whether or not the machine automatically logs on as Administrator. See also the password property.
-										If the AutoLogon flag is set, password must not be blank or the guest customization will fail.
+- `auto_logon` (Boolean) Flag to determine whether or not the machine automatically logs on as Administrator.
 - `auto_logon_count` (Number) If the AutoLogon flag is set, then the AutoLogonCount property specifies the number of times the machine should automatically log on as Administrator. Generally it should be 1, but if your setup requires a number of reboots, you may want to increase it.
+- `password` (String, Sensitive) The required Windows administrator password. Must contain at least 8 characters and characters from at least 3 of these 5 categories: uppercase letters, lowercase letters, digits 0-9, special characters (`` -!"#$%&'()*,./:;?@[]^_`{|}~+<=>\ ``), and letters without case. Currency symbols other than the explicitly listed dollar sign do not count as special characters. Must not contain administrator or administrateur (case-insensitive). A template with a stricter local password policy can still refuse a password accepted by the API.
 - `timezone` (Number) The time zone index for the virtual machine. Numbers correspond to time zones listed at [ Microsoft Time Zone Index Values](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms912391(v=winembedded.11)).
 
 Optional:
 
 - `domain` (Block List, Max: 1) The domain identification informations to provide to the Windows guest os. (see [below for nested schema](#nestedblock--customize--windows_config--domain))
-- `password` (String, Sensitive) The new administrator password for the machine. To specify that the password should be set to blank (that is, no password), set the password value to NULL. Because of encryption, "" is NOT a valid value.
-										If password is set to blank and autoLogon is set, the guest customization will fail.
 - `workgroup` (String) The workgroup that the virtual machine should join. If this value is supplied, then the domain name and authentication fields must be empty.
 
 <a id="nestedblock--customize--windows_config--domain"></a>

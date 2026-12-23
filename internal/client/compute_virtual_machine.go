@@ -35,6 +35,9 @@ type VirtualMachine struct {
 	CpuHotRemoveEnabled            bool
 	MemoryHotAddEnabled            bool
 	Memory                         int
+	LimitedMemory                  *int  `json:"limitedMemory"`
+	MemoryUnlimitedEnabled         *bool `json:"memoryUnlimitedEnabled"`
+	MemoryReservation              *int  `json:"memoryReservation"`
 	CpuUsage                       int
 	MemoryUsage                    int
 	Tools                          string
@@ -242,7 +245,9 @@ func (v *VirtualMachineClient) Read(ctx context.Context, id string) (*VirtualMac
 type UpdateVirtualMachineRequest struct {
 	Id                           string       `json:"id"`
 	Ram                          int          `json:"ram"`
-	MemoryReservation            int          `json:"memoryReservation"`
+	MemoryReservation            *int         `json:"memoryReservation,omitempty"`
+	LimitedMemory                *int         `json:"limitedMemory,omitempty"`
+	MemoryUnlimitedEnabled       *bool        `json:"memoryUnlimitedEnabled,omitempty"`
 	Cpu                          int          `json:"cpu"`
 	CorePerSocket                int          `json:"corePerSocket"`
 	HotCpuAdd                    bool         `json:"hotCpuAdd"`

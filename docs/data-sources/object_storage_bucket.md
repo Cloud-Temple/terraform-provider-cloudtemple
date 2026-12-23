@@ -36,7 +36,7 @@ output "bucket_id" {
 
 - `access_type` (String) The access type of the bucket. Possible values are: `public`, `private`, `custom`.
 - `endpoint` (String) The endpoint URL of the bucket.
-- `id` (String) The ID of the bucket.
+- `id` (String) The bucket UUID returned by the Object Storage API. Use `name` for arguments that expect the bucket name.
 - `namespace` (String) The namespace of the bucket.
 - `retention_period` (Number) The retention period of the bucket in days.
 - `tags` (List of Object) The tags associated with the bucket. (see [below for nested schema](#nestedatt--tags))

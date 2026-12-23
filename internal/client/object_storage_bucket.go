@@ -1,6 +1,9 @@
 package client
 
-import "context"
+import (
+	"context"
+	"fmt"
+)
 
 type BucketClient struct {
 	c *Client
@@ -19,6 +22,8 @@ type Bucket struct {
 	// explicit json tag is deliberate: this field is state-critical, so it must
 	// not rely on encoding/json implicit case-insensitive matching.
 	AccessType      string `json:"accessType"`
+	ConsoleAccess   *bool  `json:"consoleAccess"`
+	VMIAccess       *bool  `json:"vmiAccess"`
 	RetentionPeriod int64
 	Versioning      string
 	Endpoint        string
@@ -77,17 +82,23 @@ func (c *BucketClient) ListStrict(ctx context.Context) ([]*Bucket, error) {
 }
 
 func (c *BucketClient) Read(ctx context.Context, name string) (*Bucket, error) {
+	if name == "" {
+		return nil, fmt.Errorf("bucket name must not be empty")
+	}
+
 	r := c.c.newRequest("GET", "/storage/object/v1/buckets/%s", name)
 	resp, err := c.c.doRequest(ctx, r)
 	if err != nil {
 		return nil, err
 	}
 	defer closeResponseBody(resp)
-	found, err := requireNotFoundOrOK(resp, 403)
-	if err != nil || !found {
+	if resp.StatusCode == 403 || resp.StatusCode == 404 {
+		return nil, nil
+	}
+	// This read can supply the consents preserved by a whitelist write.
+	if err := requireHttpCodes(resp, 200); err != nil {
 		return nil, err
 	}
-
 	var out Bucket
 	if err := decodeBody(resp, &out); err != nil {
 		return nil, err
@@ -104,9 +115,11 @@ type IPWhitelistEntry struct {
 }
 
 type CreateBucketRequest struct {
-	Name        string             `json:"name"`
-	AccessType  string             `json:"accessType"`
-	IPWhitelist []IPWhitelistEntry `json:"ipWhiteList,omitempty"`
+	Name          string             `json:"name"`
+	AccessType    string             `json:"accessType"`
+	IPWhitelist   []IPWhitelistEntry `json:"ipWhiteList,omitempty"`
+	ConsoleAccess *bool              `json:"consoleAccess,omitempty"`
+	VMIAccess     *bool              `json:"vmiAccess,omitempty"`
 }
 
 func (c *BucketClient) Create(ctx context.Context, req *CreateBucketRequest) (string, error) {
@@ -121,8 +134,10 @@ func (c *BucketClient) Delete(ctx context.Context, name string) (string, error) 
 }
 
 type UpdateWhitelistRequest struct {
-	AccessType  string             `json:"accessType"`
-	IPWhitelist []IPWhitelistEntry `json:"ipWhiteList,omitempty"`
+	AccessType    string             `json:"accessType"`
+	IPWhitelist   []IPWhitelistEntry `json:"ipWhiteList,omitempty"`
+	ConsoleAccess *bool              `json:"consoleAccess,omitempty"`
+	VMIAccess     *bool              `json:"vmiAccess,omitempty"`
 }
 
 // ListWhitelist returns the CIDRs the platform applies to a bucket. Only a

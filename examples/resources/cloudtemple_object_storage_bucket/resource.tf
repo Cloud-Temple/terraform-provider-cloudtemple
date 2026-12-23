@@ -10,10 +10,12 @@ resource "cloudtemple_object_storage_bucket" "public" {
   access_type = "public"
 }
 
-# Create a custom access bucket with whitelist
+# Allow Console access, revoke VMI access and list only client ranges
 resource "cloudtemple_object_storage_bucket" "custom" {
-  name        = "my-custom-bucket"
-  access_type = "custom"
+  name           = "my-custom-bucket"
+  access_type    = "custom"
+  console_access = true
+  vmi_access     = false
   whitelist = [
     "10.0.0.0/8",
     "192.168.1.0/24"
@@ -32,8 +34,17 @@ output "bucket_endpoint" {
   value = cloudtemple_object_storage_bucket.private.endpoint
 }
 
-output "bucket_id" {
-  value = cloudtemple_object_storage_bucket.private.id
+output "bucket_name" {
+  value = cloudtemple_object_storage_bucket.private.name
+}
+
+# Query the API UUID separately when another service requires it.
+data "cloudtemple_object_storage_bucket" "private" {
+  name = cloudtemple_object_storage_bucket.private.name
+}
+
+output "bucket_uuid" {
+  value = data.cloudtemple_object_storage_bucket.private.id
 }
 
 # Create a bucket with acl entries
@@ -41,7 +52,7 @@ data "cloudtemple_object_storage_storage_account" "storage_account_1" {
   name = "storage-account-1"
 }
 
-data "cloudtemple_object_storage_storage_account" "storage_account_1" {
+data "cloudtemple_object_storage_storage_account" "storage_account_2" {
   name = "storage-account-2"
 }
 
@@ -69,10 +80,6 @@ resource "cloudtemple_object_storage_bucket" "with_acl" {
 }
 
 # Upload a file to the bucket
-data "cloudtemple_object_storage_role" "maintainer" {
-  name = "maintainer"
-}
-
 resource "cloudtemple_object_storage_storage_account" "storage-account-demo-upload" {
   name = "storage-account-demo-upload"
 }

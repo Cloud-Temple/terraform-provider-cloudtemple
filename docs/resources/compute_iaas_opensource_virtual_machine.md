@@ -4,6 +4,7 @@ page_title: "cloudtemple_compute_iaas_opensource_virtual_machine Resource - terr
 subcategory: "Compute"
 description: |-
   Create and manage virtual machines over an Open IaaS infrastructure.
+  CPU and memory must be positive. Known, explicitly declared cpu and num_cores_per_socket values are validated before lifecycle.ignore_changes. The cpu value must be a multiple of num_cores_per_socket. Resolved creation topology is also validated, including replacements requested with -replace or replace_triggered_by. Existing-VM plans defer effective topology checks to the API because they may be intermediate replacement plans. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
   To manage this resource you will need the following roles:
     - compute_iaas_opensource_management
     - compute_iaas_opensource_read
@@ -19,6 +20,8 @@ description: |-
 # cloudtemple_compute_iaas_opensource_virtual_machine (Resource)
 
 Create and manage virtual machines over an Open IaaS infrastructure.
+
+CPU and memory must be positive. Known, explicitly declared `cpu` and `num_cores_per_socket` values are validated before `lifecycle.ignore_changes`. The `cpu` value must be a multiple of `num_cores_per_socket`. Resolved creation topology is also validated, including replacements requested with `-replace` or `replace_triggered_by`. Existing-VM plans defer effective topology checks to the API because they may be intermediate replacement plans. Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.
 
 To manage this resource you will need the following roles:
   - `compute_iaas_opensource_management`
@@ -91,10 +94,11 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
     environment = "development"
   }
 
-  # Add cloud_init settings to the virtual machine.
+  # Pass cloud-init configuration as plain YAML using file().
+  # Changing cloud_init replaces the virtual machine.
   cloud_init = {
-    cloud_config   = filebase64("./cloud-init/cloud-config.yml")
-    network_config = filebase64("./cloud-init/network-config.yml")
+    cloud_config   = file("${path.module}/cloud-init/cloud-config.yml")
+    network_config = file("${path.module}/cloud-init/network-config.yml")
   }
 }
 
@@ -137,8 +141,8 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
   ]
 
   cloud_init = {
-    cloud_config   = file("../cloud-init/cloud-config.yml")
-    network_config = file("../cloud-init/network-config.yml")
+    cloud_config   = file("${path.module}/cloud-init/cloud-config.yml")
+    network_config = file("${path.module}/cloud-init/network-config.yml")
   }
 
   boot_order = [
@@ -175,8 +179,8 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
 
 ### Required
 
-- `cpu` (Number) The number of virtual CPUs. Note: Changing this value for a running VM will cause it to be powered off and back on.
-- `memory` (Number) The amount of memory in Bytes. Note: Changing this value for a running VM will cause it to be powered off and back on.
+- `cpu` (Number) The number of virtual CPUs (at least 1). Must be a multiple of `num_cores_per_socket` when that argument is configured. The backend validates the host capacity limit. Note: Changing this value for a running VM will cause it to be powered off and back on.
+- `memory` (Number) The amount of memory in Bytes (must be greater than 0). Note: Changing this value for a running VM will cause it to be powered off and back on.
 - `name` (String) The name of the virtual machine.
 - `power_state` (String) The desired power state of the virtual machine. Available values are 'on' and 'off'.
 
@@ -199,6 +203,19 @@ Order of the elements in the list is the boot order.
 	- `cloud_config`
 	- `network_config`
 
+	When using cloud-init, provide `cloud_config`. `network_config` is optional.
+	Pass each configured value as plain YAML. Use `file(...)` to read configuration files,
+	not `filebase64(...)`: the provider sends these values to the platform unchanged.
+
+	Cloud-init is applied only at creation. Changing this attribute, including replacing
+	`filebase64(...)` with `file(...)` in an existing configuration,
+	plans a replacement of the virtual machine; it does not update the existing guest in place.
+	To avoid replacement for this change, leave the current value unchanged or add
+	`lifecycle { ignore_changes = [cloud_init] }` to the resource.
+	Ignoring changes preserves the existing guest configuration; it does not apply the corrected
+	YAML to that guest. Terraform still uses the declared value when creating a new VM,
+	including a replacement triggered by another change. Review the plan before applying.
+
 	Please note that the virtual machine must have a disk in order to use Cloud-Init.
 	
 	If you need more informations, please refer to the cloud-init documentation about the NoCloud datasource.
@@ -209,7 +226,7 @@ Order of the elements in the list is the boot order.
 - `host_id` (String) The host identifier.
 - `marketplace_item_id` (String) The marketplace item identifier to deploy the virtual machine from.
 - `mount_iso` (String) An ISO disk to mount to on the virtual machine DVD Drive.
-- `num_cores_per_socket` (Number) The number of cores per socket. Note: Changing this value for a running VM will cause it to be powered off and back on.
+- `num_cores_per_socket` (Number) The number of cores per socket (at least 1). When configured, must divide cpu evenly. When omitted, the API manages the topology. Note: Changing this value for a running VM will cause it to be powered off and back on.
 - `os_disk` (Block List) The operating system disk of the virtual machine. (see [below for nested schema](#nestedblock--os_disk))
 - `os_network_adapter` (Block List) The network adapters of the virtual machine. (see [below for nested schema](#nestedblock--os_network_adapter))
 - `replication_policy_id` (String) The ID of the replication policy to associate with the virtual machine.

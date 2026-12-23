@@ -6,8 +6,34 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/golang-jwt/jwt/v4"
 )
+
+func TestBucketReadRejectsEmptyName(t *testing.T) {
+	calls := 0
+	c, err := NewClient(&Config{
+		Address: "https://objects.example.test",
+		Transport: stubRoundTripper{fn: func(r *http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`[]`))}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SavedToken = &jwt.Token{Claims: jwt.MapClaims{"exp": float64(time.Now().Add(time.Hour).Unix())}}
+	bucket, err := c.ObjectStorage().Bucket().Read(context.Background(), "")
+	if err == nil || err.Error() != "bucket name must not be empty" {
+		t.Fatalf("expected the empty-name diagnostic, got bucket=%v, err=%v", bucket, err)
+	}
+	if bucket != nil || calls != 0 {
+		t.Fatalf("an empty name must fail before any request: bucket=%v, requests=%d", bucket, calls)
+	}
+}
 
 // captureBucketWrite records the method, path and decoded JSON body of a bucket
 // write, and answers like the API: 201 with the activity id in Location.
@@ -144,4 +170,15 @@ func TestBucketListWhitelist(t *testing.T) {
 			t.Fatalf("expected an error on HTTP 206, got %v", got)
 		}
 	})
+}
+
+func TestBucketReadRejectsPartialResponse(t *testing.T) {
+	c := newPATTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPartialContent)
+		_, _ = w.Write([]byte(`{"name":"bucket-1","accessType":"public"}`))
+	})
+	bucket, err := c.ObjectStorage().Bucket().Read(context.Background(), "bucket-1")
+	if bucket != nil || err == nil || !strings.Contains(err.Error(), "206") {
+		t.Fatalf("partial bucket read: %v %v", bucket, err)
+	}
 }

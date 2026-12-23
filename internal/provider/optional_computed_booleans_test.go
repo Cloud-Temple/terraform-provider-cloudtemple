@@ -20,6 +20,8 @@ import (
 //     (pattern: osAdapterTxConfigured / openIaasVMDesiredPropertiesFromResourceData), or
 //   - document below why the attribute never reaches an API request.
 var optionalComputedBooleanGuards = map[string]string{
+	"cloudtemple_object_storage_bucket.console_access":                                       "raw-config gated in configuredBucketAccess, preserved from live GET when sending CIDRs (#568)",
+	"cloudtemple_object_storage_bucket.vmi_access":                                           "raw-config gated in configuredBucketAccess, preserved from live GET when sending CIDRs (#568)",
 	"cloudtemple_compute_iaas_opensource_virtual_machine.secure_boot":                        "raw-config gated in openIaasVMDesiredPropertiesFromResourceData (#267)",
 	"cloudtemple_compute_iaas_opensource_virtual_machine.os_disk.connected":                  "UNGATED-LEGACY: reconciled against live state in handleUpdateOSDevices; connect/disconnect paths use live VBD evidence",
 	"cloudtemple_compute_iaas_opensource_virtual_machine.os_network_adapter.attached":        "deprecated attribute, never written from the VM path",

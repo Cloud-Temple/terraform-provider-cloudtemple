@@ -27,6 +27,11 @@ func TestAccResourceObjectStorageBucket_Private(t *testing.T) {
 					resource.TestCheckResourceAttrSet("cloudtemple_object_storage_bucket.test", "endpoint"),
 				),
 			},
+			{
+				ResourceName:      "cloudtemple_object_storage_bucket.test",
+				ImportState:       true,
+				ImportStateVerify: true,
+			},
 		},
 	})
 }
@@ -53,6 +58,13 @@ func TestAccResourceObjectStorageBucket_CustomWithWhitelist(t *testing.T) {
 					resource.TestCheckResourceAttr("cloudtemple_object_storage_bucket.test", "access_type", "custom"),
 					testAccCheckObjectStorageBucketPlatformWhitelist(t, "cloudtemple_object_storage_bucket.test", []string{"10.0.0.0/8", "172.16.0.0/12"}),
 				),
+			},
+			{
+				ResourceName:      "cloudtemple_object_storage_bucket.test",
+				ImportState:       true,
+				ImportStateVerify: true,
+				// Whitelist read-back is tracked separately in #504.
+				ImportStateVerifyIgnore: []string{"whitelist"},
 			},
 		},
 	})
@@ -112,6 +124,11 @@ func TestAccResourceObjectStorageBucket_WithVersioning(t *testing.T) {
 					resource.TestCheckResourceAttr("cloudtemple_object_storage_bucket.test", "name", "terraform-test-bucket-versioning"),
 					resource.TestCheckResourceAttr("cloudtemple_object_storage_bucket.test", "versioning", "Enabled"),
 				),
+			},
+			{
+				ResourceName:      "cloudtemple_object_storage_bucket.test",
+				ImportState:       true,
+				ImportStateVerify: true,
 			},
 			{
 				Config: testAccResourceObjectStorageBucketVersioningSuspended,

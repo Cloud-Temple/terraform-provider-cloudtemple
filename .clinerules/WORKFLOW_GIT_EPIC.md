@@ -578,7 +578,8 @@ Before modifying the Project:
    if the external reviewer is unavailable.
 4. Apply through an idempotent script.
 5. Verify the result by an independent GitHub read.
-6. Update memory.
+6. Update memory only if the optional memory layer is available in this session
+   (see `PROJECT_MEMORY.md`); the Project operation is complete without it.
 
 After each lot, verify that the `Plan` column does not contain the backlog.
 

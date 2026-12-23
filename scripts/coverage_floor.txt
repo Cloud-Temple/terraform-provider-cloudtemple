@@ -30,5 +30,15 @@
 # client/provider slack accumulated by the v1.11.0 train is left for a
 # dedicated --update.
 internal/client 24.8
-internal/provider 14.3
+# v1.14.0 #565: memory-limit Apply/Refresh/Diff, failure recovery and request
+# tests lock the measured provider coverage at 35.0%. Other packages unchanged.
+# v1.14.0 #542: OpenIaaS sizing validation and protocol-shaped plan tests
+# raise the measured provider floor to 35.3%. Other packages unchanged.
+# v1.14.0 #542: original-config RPC and resolved-creation validation tests
+# raise the provider floor to 35.4%, including without the optional CLI test.
+# v1.14.0 #568: bucket consent create, refresh, update and rollback tests.
+# v1.14.0 #568: credential-free bucket transition plans, also without Terraform CLI.
+# PR #571: lock the Linux RC baseline. The new tests also pass without Terraform CLI.
+# PR #572: include reservation recovery and legacy limit metadata tests without the CLI.
+internal/provider 39.5
 internal/provider/helpers 70.9

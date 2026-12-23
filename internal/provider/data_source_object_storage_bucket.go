@@ -26,7 +26,7 @@ func dataSourceBucket() *schema.Resource {
 
 			// Out
 			"id": {
-				Description: "The ID of the bucket.",
+				Description: "The bucket UUID returned by the Object Storage API. Use `name` for arguments that expect the bucket name.",
 				Type:        schema.TypeString,
 				Computed:    true,
 			},
@@ -115,7 +115,7 @@ func dataSourceBucketRead(ctx context.Context, d *schema.ResourceData, meta any)
 	if err != nil {
 		return diag.FromErr(fmt.Errorf("error reading bucket with name %s: %s", bucketName, err))
 	}
-	// Read maps an HTTP 404/403 to a (nil, nil) result (requireNotFoundOrOK), so
+	// Read maps an HTTP 404/403 to a (nil, nil) result, so
 	// a nil bucket means it does not exist or access is denied. Fail with an
 	// actionable diagnostic instead of dereferencing nil at d.SetId below (#382).
 	if bucket == nil {

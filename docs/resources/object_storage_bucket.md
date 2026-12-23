@@ -4,6 +4,7 @@ page_title: "cloudtemple_object_storage_bucket Resource - terraform-provider-clo
 subcategory: ""
 description: |-
   Create and manage object storage buckets.
+  Console and VMI consents do not change access_type. Both survive a switch between private and custom. Set either consent to manage it in Terraform. Refresh and import read the actual values, so Terraform plans to correct external changes to managed consents. Omitting a consent leaves it under platform control. Before sending a new whitelist, the provider reads and preserves any unmanaged consents because the API would otherwise infer them from the client IP ranges. If the provider cannot read a consent it needs to preserve, it stops before changing the whitelist.
   To manage this resource you will need the following roles:
     - object-storage_write
     - object-storage_read
@@ -13,6 +14,8 @@ description: |-
 # cloudtemple_object_storage_bucket (Resource)
 
 Create and manage object storage buckets.
+
+Console and VMI consents do not change `access_type`. Both survive a switch between `private` and `custom`. Set either consent to manage it in Terraform. Refresh and import read the actual values, so Terraform plans to correct external changes to managed consents. Omitting a consent leaves it under platform control. Before sending a new whitelist, the provider reads and preserves any unmanaged consents because the API would otherwise infer them from the client IP ranges. If the provider cannot read a consent it needs to preserve, it stops before changing the whitelist.
 
 To manage this resource you will need the following roles:
   - `object-storage_write`
@@ -34,10 +37,12 @@ resource "cloudtemple_object_storage_bucket" "public" {
   access_type = "public"
 }
 
-# Create a custom access bucket with whitelist
+# Allow Console access, revoke VMI access and list only client ranges
 resource "cloudtemple_object_storage_bucket" "custom" {
-  name        = "my-custom-bucket"
-  access_type = "custom"
+  name           = "my-custom-bucket"
+  access_type    = "custom"
+  console_access = true
+  vmi_access     = false
   whitelist = [
     "10.0.0.0/8",
     "192.168.1.0/24"
@@ -56,8 +61,17 @@ output "bucket_endpoint" {
   value = cloudtemple_object_storage_bucket.private.endpoint
 }
 
-output "bucket_id" {
-  value = cloudtemple_object_storage_bucket.private.id
+output "bucket_name" {
+  value = cloudtemple_object_storage_bucket.private.name
+}
+
+# Query the API UUID separately when another service requires it.
+data "cloudtemple_object_storage_bucket" "private" {
+  name = cloudtemple_object_storage_bucket.private.name
+}
+
+output "bucket_uuid" {
+  value = data.cloudtemple_object_storage_bucket.private.id
 }
 
 # Create a bucket with acl entries
@@ -65,7 +79,7 @@ data "cloudtemple_object_storage_storage_account" "storage_account_1" {
   name = "storage-account-1"
 }
 
-data "cloudtemple_object_storage_storage_account" "storage_account_1" {
+data "cloudtemple_object_storage_storage_account" "storage_account_2" {
   name = "storage-account-2"
 }
 
@@ -93,10 +107,6 @@ resource "cloudtemple_object_storage_bucket" "with_acl" {
 }
 
 # Upload a file to the bucket
-data "cloudtemple_object_storage_role" "maintainer" {
-  name = "maintainer"
-}
-
 resource "cloudtemple_object_storage_storage_account" "storage-account-demo-upload" {
   name = "storage-account-demo-upload"
 }
@@ -151,19 +161,21 @@ output "pbt_bucket_02_files" {
 
 ### Required
 
-- `access_type` (String) The access type for the bucket. Possible values are: `public`, `private`, `custom`. When set to `custom`, whitelist is required.
+- `access_type` (String) The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry. When changing access mode, check that `ignore_changes` does not retain an incompatible list or mode.
 - `name` (String) The name of the bucket. Must be alphanumeric (with hyphens and underscores) and up to 255 characters.
 
 ### Optional
 
 - `acl_entry` (Block Set) ACL entries granting permissions to storage accounts on this bucket. (see [below for nested schema](#nestedblock--acl_entry))
+- `console_access` (Boolean) Grant (`true`) or revoke (`false`) Cloud Temple Console access for a `private` or `custom` bucket. Switching to `public` automatically revokes Console access. Omit this argument to follow the platform setting. If another resource reads this value, avoid `ignore_changes` on it. Terraform can pass the previous value to that resource during a switch to `public`.
 - `versioning` (String) The versioning status of the bucket. Possible values are: `Enabled`, `Suspended`. When read, may also be `Disabled` if versioning has never been enabled. Bucket has to be accessible from the Cloud Temple's Console to be able to configure this value.
-- `whitelist` (List of String) List of IP ranges in CIDR notation allowed to access the bucket. Required when access_type is `custom`.
+- `vmi_access` (Boolean) Grant (`true`) or revoke (`false`) Cloud Temple VMI access. VMI access is available for all access types and survives a switch to `public`. Omit this argument to follow the platform setting.
+- `whitelist` (List of String) Client IP ranges in CIDR notation (entries with `source: client`). Required for `custom` access. Omit this argument or use an empty list for `public` and `private` access. Do not list Cloud Temple service addresses. The API manages them through `console_access` and `vmi_access`.
 
 ### Read-Only
 
 - `endpoint` (String) The endpoint URL of the bucket.
-- `id` (String) The ID of the bucket.
+- `id` (String) Terraform uses the bucket name as the resource ID on creation and import. Use `name` to reference the bucket and the `cloudtemple_object_storage_bucket` data source's `id` for the API UUID. If state already contains a separate UUID, the provider verifies and retains it.
 - `namespace` (String) The namespace of the bucket.
 - `retention_period` (Number) The retention period of the bucket.
 - `tags` (List of Object) The tags associated with the bucket. (see [below for nested schema](#nestedatt--tags))

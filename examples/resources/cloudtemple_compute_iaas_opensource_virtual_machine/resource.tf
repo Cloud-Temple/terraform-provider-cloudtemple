@@ -55,10 +55,11 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
     environment = "development"
   }
 
-  # Add cloud_init settings to the virtual machine.
+  # Pass cloud-init configuration as plain YAML using file().
+  # Changing cloud_init replaces the virtual machine.
   cloud_init = {
-    cloud_config   = filebase64("./cloud-init/cloud-config.yml")
-    network_config = filebase64("./cloud-init/network-config.yml")
+    cloud_config   = file("${path.module}/cloud-init/cloud-config.yml")
+    network_config = file("${path.module}/cloud-init/network-config.yml")
   }
 }
 
@@ -101,8 +102,8 @@ resource "cloudtemple_compute_iaas_opensource_virtual_machine" "pbt-openiaas-01"
   ]
 
   cloud_init = {
-    cloud_config   = file("../cloud-init/cloud-config.yml")
-    network_config = file("../cloud-init/network-config.yml")
+    cloud_config   = file("${path.module}/cloud-init/cloud-config.yml")
+    network_config = file("${path.module}/cloud-init/network-config.yml")
   }
 
   boot_order = [
