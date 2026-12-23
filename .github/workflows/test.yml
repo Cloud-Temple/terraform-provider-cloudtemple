@@ -122,7 +122,7 @@ jobs:
       - name: Run VM and bucket consent regressions without infrastructure access
         run: |
           terraform version
-          go test ./internal/provider -run '^(TestOpenIaasSizingTerraformCore|TestObjectStorageBucketConsentTerraformCore|TestVMwareIgnoredHotFlagsTerraformCore)$' -count=1 -v
+          go test ./internal/provider -run '^(TestOpenIaasSizingTerraformCore|TestObjectStorageBucketConsentTerraformCore|TestVMwareIgnoredHotFlagsTerraformCore|TestVMwareIgnoredBootOptionsTerraformCore|TestComputeIgnoredInlineIPTerraformCore)$' -count=1 -v
 
   generate:
     runs-on: ubuntu-latest

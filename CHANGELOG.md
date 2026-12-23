@@ -33,7 +33,11 @@ BUG FIXES :
 
   * `cloudtemple_compute_virtual_machine` keeps a reservation change pending after a rejected sizing request or failed activity. The next plan retries the change even when no other settings changed (#565).
 
-  * VM updates now respect `ignore_changes` on OpenIaaS `num_cores_per_socket`, `secure_boot` and `boot_firmware`, and on VMware `memory_hot_add_enabled`, `cpu_hot_add_enabled` and `cpu_hot_remove_enabled`. Renaming a VM no longer applies ignored changes or triggers a restart because of them.
+  * `cloudtemple_compute_virtual_machine` validates `memory_limit` against the configured reservation sent in the same request. A larger or missing reservation in the API response no longer prevents Terraform from restoring both settings (#565).
+
+  * VM updates now respect `ignore_changes` on OpenIaaS `num_cores_per_socket`, `secure_boot` and `boot_firmware`, and on VMware `memory_hot_add_enabled`, `cpu_hot_add_enabled`, `cpu_hot_remove_enabled` and `boot_options`. Resizing a VMware VM no longer reapplies ignored BIOS or EFI changes.
+
+  * On VMware and OpenIaaS, an ignored change to `os_network_adapter.ip_address` no longer causes a rename or another update to request the ignored static IP.
 
   * `cloudtemple_compute_iaas_opensource_virtual_machine`: reject nonpositive CPU/memory and incompatible declared CPU/socket topology during configuration validation, before `lifecycle.ignore_changes`. Validate resolved topology on creation passes only: existing-ID plans may be intermediate replacements decided by Terraform Core via `-replace` or `replace_triggered_by`, even without a schema `ForceNew` change. This prevents inherited intermediate topology from rejecting valid replacements; effective in-place topology remains checked by the API (#542).
 

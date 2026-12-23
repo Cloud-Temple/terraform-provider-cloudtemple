@@ -1290,7 +1290,7 @@ func openIaasVirtualMachineUpdate(ctx context.Context, d *schema.ResourceData, m
 		}
 	}
 
-	if inlineAdaptersNeedCollection(d.HasChange("os_network_adapter"), osAdapterIPConfigured(d.GetRawConfig())) {
+	if inlineAdaptersNeedCollection(d.HasChange("os_network_adapter"), inlineAdapterIPsForApply(d)) {
 		for _, networkAdapter := range d.Get("os_network_adapter").([]interface{}) {
 			if networkAdapter == nil {
 				continue
@@ -1793,12 +1793,10 @@ func handleUpdateOSDevices(ctx context.Context, c *client.Client, d *schema.Reso
 	// Indexes the raw configuration before the nil-filtered adapter slice is
 	// walked: the raw config list is aligned with the unfiltered d.Get list.
 	txConfigured := osAdapterTxConfigured(d.GetRawConfig(), d.Get("os_network_adapter").([]interface{}))
-	// ip_address is read from the raw config too, for the same reason as
-	// tx_checksumming: the merged map cannot be trusted for a value the state
-	// merge can reintroduce. The raw list is index-aligned with the unfiltered
-	// d.Get list, so the index is remapped to the adapter id the loops key on.
+	// Remap only addresses retained by the plan to the adapter IDs used
+	// below. Keep the original indexes until after this lookup.
 	ipConfigured := map[string]string{}
-	for index, ip := range osAdapterIPConfigured(d.GetRawConfig()) {
+	for index, ip := range inlineAdapterIPsForApply(d) {
 		adapters := d.Get("os_network_adapter").([]interface{})
 		if index >= len(adapters) {
 			continue

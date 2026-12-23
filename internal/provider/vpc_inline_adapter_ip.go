@@ -27,9 +27,8 @@ import (
 
 // osAdapterIPConfigured returns, keyed by the block's INDEX in the user
 // configuration, the `ip_address` values EXPLICITLY set on os_network_adapter
-// blocks. `raw` is d.GetRawConfig().
-//
-// The raw config is authoritative, and the merged d.Get() map is not:
+// blocks. Read the typed configuration or plan before SDKv2 merges the
+// block with state. The merged d.Get() map loses explicit presence:
 //   - the inline block is Optional+Computed as a whole, so the post-create state
 //     merge seeds sibling fields from the live adapter;
 //   - helpers.UpdateMapItems overlays config onto the live flatten through
@@ -57,6 +56,29 @@ func osAdapterIPConfigured(raw cty.Value) map[int]string {
 		}
 		if ip := v.AsString(); ip != "" {
 			configured[i] = ip
+		}
+	}
+	return configured
+}
+
+// Terraform passes the original configuration to Apply even when ignore_changes
+// retained an old address or a null value in the plan. IPs are write-only:
+// replaying the old state could also move an address changed outside Terraform.
+// Only reconcile an explicit address that survived planning at the same index.
+func inlineAdapterIPsForApply(d *schema.ResourceData) map[int]string {
+	configured := osAdapterIPConfigured(d.GetRawConfig())
+	if len(configured) == 0 || d.IsNewResource() {
+		return configured
+	}
+	plan := d.GetRawPlan()
+	if plan.IsNull() {
+		// The legacy SDK Apply entry point can run without a typed plan.
+		return configured
+	}
+	planned := osAdapterIPConfigured(plan)
+	for i, ip := range configured {
+		if planned[i] != ip {
+			delete(configured, i)
 		}
 	}
 	return configured
@@ -543,7 +565,7 @@ func validateInlineAdapterIPPreconditions(ctx context.Context, d *schema.Resourc
 	// carries no adapter id has nothing to be applied to. Left unchecked the apply
 	// SUCCEEDS while doing nothing and the read then drops the block, so the plan
 	// never converges and the user is never told why.
-	if diags := rejectInlineAdapterIPWithoutAdapterID(osAdapterIPConfigured(d.GetRawConfig()), plannedInlineAdapters(d)); diags != nil {
+	if diags := rejectInlineAdapterIPWithoutAdapterID(inlineAdapterIPsForApply(d), plannedInlineAdapters(d)); diags != nil {
 		return refuseBeforeAnyMutation(d, diags)
 	}
 	return validateInlineAdapterIPPreconditionsCore(ctx, d, status, conflictOf, d.Id())
@@ -567,7 +589,7 @@ func validateInlineAdapterIPPreconditionsOnCreate(ctx context.Context, d *schema
 // refuseBeforeAnyMutation is applied to the verdict, so a refusal never records the
 // planned values: every call site is placed before any platform call.
 func validateInlineAdapterIPPreconditionsCore(ctx context.Context, d *schema.ResourceData, status networkVPCStatusFunc, conflictOf inlineIPConflictFunc, ownerVMID string) diag.Diagnostics {
-	configuredIPs := osAdapterIPConfigured(d.GetRawConfig())
+	configuredIPs := inlineAdapterIPsForApply(d)
 	if len(configuredIPs) == 0 {
 		return nil
 	}

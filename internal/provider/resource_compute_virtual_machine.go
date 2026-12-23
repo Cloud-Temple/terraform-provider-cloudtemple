@@ -1618,21 +1618,24 @@ func computeVirtualMachineRead(ctx context.Context, d *schema.ResourceData, meta
 	return diags
 }
 
-// buildVMwareBootOptionsFromRaw builds the boot options payload from the
-// merged block values and the raw-config block. The three Optional+Computed
-// booleans are only carried when the raw configuration explicitly sets
-// them: a value merged through Computed is not write intent (#246 class,
-// #264 plan Lot D).
-func buildVMwareBootOptionsFromRaw(rawBlock cty.Value, block map[string]interface{}) *client.BootOptions {
+// Use configuration for presence and the effective plan for values. Reading
+// the typed plan preserves nulls that SDKv2 otherwise flattens to false or 0.
+func buildVMwareBootOptionsFromRaw(rawBlock, plannedBlock cty.Value) *client.BootOptions {
 	opts := &client.BootOptions{}
+	value := func(attr string) cty.Value {
+		if raw := rawBlock.GetAttr(attr); raw.IsNull() || !raw.IsKnown() {
+			return raw
+		}
+		return plannedBlock.GetAttr(attr)
+	}
 	setBoolIfConfigured := func(attr string, target **bool) {
-		if v := rawBlock.GetAttr(attr); v.IsKnown() && !v.IsNull() {
+		if v := value(attr); v.IsKnown() && !v.IsNull() {
 			b := v.True()
 			*target = &b
 		}
 	}
 	setIntIfConfigured := func(attr string, target **int) {
-		if v := rawBlock.GetAttr(attr); v.IsKnown() && !v.IsNull() {
+		if v := value(attr); v.IsKnown() && !v.IsNull() {
 			big, _ := v.AsBigFloat().Int64()
 			i := int(big)
 			*target = &i
@@ -1643,7 +1646,7 @@ func buildVMwareBootOptionsFromRaw(rawBlock cty.Value, block map[string]interfac
 	setBoolIfConfigured("boot_retry_enabled", &opts.BootRetryEnabled)
 	setBoolIfConfigured("enter_bios_setup", &opts.EnterBIOSSetup)
 	setBoolIfConfigured("efi_secure_boot_enabled", &opts.EFISecureBootEnabled)
-	if v := rawBlock.GetAttr("firmware"); v.IsKnown() && !v.IsNull() {
+	if v := value("firmware"); v.IsKnown() && !v.IsNull() {
 		opts.Firmware = strings.ToLower(v.AsString())
 	}
 	if opts.BootDelay == nil && opts.BootRetryDelay == nil && opts.BootRetryEnabled == nil &&
@@ -1656,24 +1659,18 @@ func buildVMwareBootOptionsFromRaw(rawBlock cty.Value, block map[string]interfac
 	return opts
 }
 
-// buildVMwareBootOptions returns the boot options payload only when the
-// boot_options block is explicitly present in the raw configuration: the
-// block is Optional+Computed, so the merged d.Get value re-pushed live
-// values on every update (the create chains into update).
 func buildVMwareBootOptions(d *schema.ResourceData) *client.BootOptions {
-	raw := d.GetRawConfig()
-	if raw.IsNull() || !raw.IsKnown() {
+	raw := vmwareRawAttribute(d.GetRawConfig(), "boot_options")
+	plan := vmwareRawAttribute(d.GetRawPlan(), "boot_options")
+	if raw.IsNull() || !raw.IsKnown() || raw.LengthInt() == 0 || plan.IsNull() || !plan.IsKnown() || plan.LengthInt() == 0 {
 		return nil
 	}
-	rawList := raw.GetAttr("boot_options")
-	if rawList.IsNull() || !rawList.IsKnown() || rawList.LengthInt() == 0 {
+	first := cty.NumberIntVal(0)
+	config, planned := raw.Index(first), plan.Index(first)
+	if config.IsNull() || !config.IsKnown() || planned.IsNull() || !planned.IsKnown() {
 		return nil
 	}
-	merged := d.Get("boot_options").([]interface{})
-	if len(merged) == 0 || merged[0] == nil {
-		return nil
-	}
-	return buildVMwareBootOptionsFromRaw(rawList.Index(cty.NumberIntVal(0)), merged[0].(map[string]interface{}))
+	return buildVMwareBootOptionsFromRaw(config, planned)
 }
 
 // vmwareSizingChange captures the current (authoritative) and desired sizing /
@@ -2228,7 +2225,7 @@ func updateVirtualMachine(ctx context.Context, d *schema.ResourceData, meta any,
 	// so the read preserves its stored value, and a failure that persisted the planned
 	// address would make state == config — killing the diff and leaving the address
 	// unapplied for good. See inlineAdaptersNeedCollection.
-	configuredInlineIPs := osAdapterIPConfigured(d.GetRawConfig())
+	configuredInlineIPs := inlineAdapterIPsForApply(d)
 	if inlineAdaptersNeedCollection(d.HasChange("os_network_adapter"), configuredInlineIPs) {
 		for i, osNetworkAdapter := range d.Get("os_network_adapter").([]interface{}) {
 			if osNetworkAdapter == nil {

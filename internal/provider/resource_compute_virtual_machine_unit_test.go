@@ -10,14 +10,28 @@ import (
 )
 
 func TestBuildVMwareBootOptionsFromRaw(t *testing.T) {
-	merged := map[string]interface{}{
-		"boot_delay":              5,
-		"boot_retry_delay":        10,
-		"boot_retry_enabled":      true, // merged from live, NOT configured
-		"enter_bios_setup":        true, // merged from live, NOT configured
-		"firmware":                "EFI",
-		"efi_secure_boot_enabled": true, // merged from live, NOT configured
-	}
+	merged := cty.ObjectVal(map[string]cty.Value{
+		"boot_delay":              cty.NumberIntVal(5),
+		"boot_retry_delay":        cty.NumberIntVal(10),
+		"boot_retry_enabled":      cty.True,
+		"enter_bios_setup":        cty.True,
+		"firmware":                cty.StringVal("EFI"),
+		"efi_secure_boot_enabled": cty.True,
+	})
+
+	t.Run("null and unknown planned values never become explicit writes", func(t *testing.T) {
+		planned := cty.ObjectVal(map[string]cty.Value{
+			"boot_delay":              cty.NullVal(cty.Number),
+			"boot_retry_delay":        cty.UnknownVal(cty.Number),
+			"boot_retry_enabled":      cty.NullVal(cty.Bool),
+			"enter_bios_setup":        cty.NullVal(cty.Bool),
+			"firmware":                cty.NullVal(cty.String),
+			"efi_secure_boot_enabled": cty.UnknownVal(cty.Bool),
+		})
+		if opts := buildVMwareBootOptionsFromRaw(merged, planned); opts != nil {
+			t.Fatalf("unexpected payload: %+v", opts)
+		}
+	})
 
 	t.Run("unconfigured attributes are omitted even when merged non-zero", func(t *testing.T) {
 		rawBlock := cty.ObjectVal(map[string]cty.Value{
@@ -63,7 +77,7 @@ func TestBuildVMwareBootOptionsFromRaw(t *testing.T) {
 			"firmware":                cty.NullVal(cty.String),
 			"efi_secure_boot_enabled": cty.NullVal(cty.Bool),
 		})
-		opts := buildVMwareBootOptionsFromRaw(rawBlock, merged)
+		opts := buildVMwareBootOptionsFromRaw(rawBlock, rawBlock)
 		if opts.BootDelay == nil || *opts.BootDelay != 0 {
 			t.Fatalf("explicit zero boot_delay not carried: %+v", opts)
 		}
@@ -81,7 +95,7 @@ func TestBuildVMwareBootOptionsFromRaw(t *testing.T) {
 			"firmware":                cty.StringVal("EFI"),
 			"efi_secure_boot_enabled": cty.False,
 		})
-		opts := buildVMwareBootOptionsFromRaw(rawBlock, merged)
+		opts := buildVMwareBootOptionsFromRaw(rawBlock, rawBlock)
 		if opts.BootRetryDelay == nil || *opts.BootRetryDelay != 10 {
 			t.Fatalf("configured boot_retry_delay not carried: %+v", opts)
 		}
