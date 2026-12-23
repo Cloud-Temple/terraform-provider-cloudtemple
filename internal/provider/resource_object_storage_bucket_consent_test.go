@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/go-cty/cty"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
@@ -102,21 +103,27 @@ func TestObjectStorageBucketConsentWrites(t *testing.T) {
 					w.Header().Set("Location", "act-1")
 					w.WriteHeader(http.StatusCreated)
 				case "GET /activity/v1/activities/act-1":
-					fmt.Fprint(w, `{"id":"act-1","state":{"completed":{"result":"bucket-1"}}}`)
+					result := "bucket-1"
+					if tc.name == "create omitted" {
+						// A synthetic result distinct from both the name and API ID must also be ignored.
+						result = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+					}
+					fmt.Fprintf(w, `{"id":"act-1","state":{"completed":{"result":%q}},"concernedItems":[{"type":"bucket_id","id":"12345678-1234-1234-1234-123456789abc"}]}`, result)
 				case "GET /storage/object/v1/buckets/bucket-1":
 					if writes == 0 {
 						fmt.Fprint(w, `{"name":"bucket-1","consoleAccess":false,"vmiAccess":true}`)
 						return
 					}
-					fmt.Fprintf(w, `{"name":"bucket-1","accessType":%q,"consoleAccess":%t,"vmiAccess":%t}`, tc.config["access_type"], tc.console, tc.vmi)
+					fmt.Fprintf(w, `{"id":"12345678-1234-1234-1234-123456789abc","name":"bucket-1","accessType":%q,"consoleAccess":%t,"vmiAccess":%t}`, tc.config["access_type"], tc.console, tc.vmi)
 				case "GET /storage/object/v1/buckets/bucket-1/storage_accounts":
 					fmt.Fprint(w, "[]")
 				default:
-					t.Fatalf("unexpected request %s %s", req.Method, req.URL.Path)
+					t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
 				}
 			})
 			next, diags := r.Apply(context.Background(), state, diff, c)
-			if diags.HasError() || writes != 1 || next == nil || next.ID != "bucket-1" {
+			if diags.HasError() || writes != 1 || next == nil || next.ID != "bucket-1" || next.Attributes["id"] != "bucket-1" {
 				t.Fatalf("writes=%d state=%v diagnostics=%v", writes, next, diags)
 			}
 			if next.Attributes["console_access"] != fmt.Sprint(tc.console) || next.Attributes["vmi_access"] != fmt.Sprint(tc.vmi) {
@@ -337,5 +344,92 @@ func TestObjectStorageBucketConsentIncompleteRefresh(t *testing.T) {
 				t.Fatal("invented Console consent")
 			}
 		})
+	}
+}
+
+func TestObjectStorageBucketLegacyUUID(t *testing.T) {
+	const id = "12345678-1234-1234-1234-123456789abc"
+	for _, op := range []string{"update", "mismatch", "unreadable", "delete mismatch", "refresh mismatch", "delete missing"} {
+		t.Run(op, func(t *testing.T) {
+			r := resourceBucket()
+			d := schema.TestResourceDataRaw(t, r.Schema, map[string]any{"name": "bucket-1", "access_type": "private"})
+			d.SetId(id)
+			state := d.State()
+			writes := 0
+			c := newBucketReadTestClient(t, func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case "GET /storage/object/v1/buckets/bucket-1":
+					if op == "delete missing" {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					if op == "unreadable" {
+						w.WriteHeader(403)
+						return
+					}
+					current := id
+					if strings.Contains(op, "mismatch") {
+						current = "aaaaaaaa-1234-1234-1234-123456789abc"
+					}
+					fmt.Fprintf(w, `{"id":%q,"name":"bucket-1","accessType":"custom","consoleAccess":true,"vmiAccess":false}`, current)
+				case "PUT /storage/object/v1/buckets/bucket-1/whitelist":
+					writes++
+					var got map[string]any
+					if err := json.NewDecoder(req.Body).Decode(&got); err != nil || got["consoleAccess"] != true || got["vmiAccess"] != false {
+						t.Errorf("missing consents: %v %v", got, err)
+					}
+					w.Header().Set("Location", "act-1")
+					w.WriteHeader(201)
+				case "GET /activity/v1/activities/act-1":
+					fmt.Fprint(w, `{"id":"act-1","state":{"completed":{}}}`)
+				case "GET /storage/object/v1/buckets/bucket-1/storage_accounts":
+					fmt.Fprint(w, "[]")
+				default:
+					t.Errorf("wrong endpoint: %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(400)
+				}
+			})
+			ctx := context.Background()
+			if strings.HasPrefix(op, "delete ") || op == "refresh mismatch" {
+				var diags diag.Diagnostics
+				if op == "refresh mismatch" {
+					diags = r.ReadContext(ctx, d, c)
+				} else {
+					diags = r.DeleteContext(ctx, d, c)
+				}
+				if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), "identity") || d.Id() != id {
+					t.Fatalf("expected identity refusal, got %v", diags)
+				}
+				if op == "refresh mismatch" && (!strings.Contains(fmt.Sprint(diags), "terraform import") || !strings.Contains(fmt.Sprint(diags), "terraform state rm")) {
+					t.Fatalf("missing conditional reimport guidance: %v", diags)
+				}
+				return
+			}
+			cfg := map[string]any{"name": "bucket-1", "access_type": "custom", "whitelist": []any{"192.0.2.0/24"}}
+			if op == "unreadable" {
+				// Both consents are explicit, so no consent read can mask a missing identity check.
+				cfg["console_access"], cfg["vmi_access"] = true, false
+			}
+			next, diags := r.Apply(ctx, state, bucketConsentPlan(t, r, state, cfg), c)
+			if next == nil || next.ID != id || next.Attributes["id"] != id {
+				t.Fatalf("lost legacy ID: %v %v", next, diags)
+			}
+			if op == "update" {
+				if diags.HasError() || writes != 1 || next.Attributes["access_type"] != "custom" {
+					t.Fatalf("update failed: %v %v", next, diags)
+				}
+			} else if !diags.HasError() || writes != 0 || next.Attributes["access_type"] != "private" {
+				t.Fatalf("unsafe update: %v %v", next, diags)
+			}
+		})
+	}
+}
+
+func TestObjectStorageBucketEffectiveWhitelist(t *testing.T) {
+	for _, mode := range []string{"public", "private"} {
+		d := schema.TestResourceDataRaw(t, resourceBucket().Schema, map[string]any{"name": "bucket-1", "access_type": mode, "whitelist": []any{"192.0.2.0/24"}})
+		if _, err := configuredBucketAccess(d); err == nil || !strings.Contains(err.Error(), "whitelist must be empty") {
+			t.Fatalf("accepted effective %s whitelist: %v", mode, err)
+		}
 	}
 }

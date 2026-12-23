@@ -85,11 +85,14 @@ func memoryLimitTestPlan(t *testing.T, r *schema.Resource, state *terraform.Inst
 }
 
 type memoryLimitAPI struct {
-	limit, reservation     int
-	missing, contradiction bool
-	outcome                string
-	patches                []map[string]interface{}
-	reads, powers          int
+	limit, reservation, memory int
+	hotAdd                     bool
+	omitReservation            bool
+	bootOptions                *client.VirtualMachineBootOptions
+	missing, contradiction     bool
+	outcome                    string
+	patches                    []map[string]interface{}
+	reads, powers, renames     int
 }
 
 func (a *memoryLimitAPI) client(t *testing.T) *client.Client {
@@ -106,6 +109,19 @@ func (a *memoryLimitAPI) client(t *testing.T) *client.Client {
 			vm := map[string]interface{}{"id": "vm-1", "name": "vm", "powerState": "running", "memory": g2, "cpu": 2, "numCoresPerSocket": 1,
 				"memoryReservation": a.reservation, "datacenter": map[string]string{"id": "11111111-1111-1111-1111-111111111111"},
 				"hostCluster": map[string]string{"id": "22222222-2222-2222-2222-222222222222"}, "operatingSystemMoref": "ubuntu64Guest"}
+			if a.memory != 0 {
+				vm["memory"] = a.memory
+			}
+			vm["memoryHotAddEnabled"] = a.hotAdd
+			if a.omitReservation {
+				delete(vm, "memoryReservation")
+			}
+			if a.bootOptions != nil {
+				vm["bootOptions"] = a.bootOptions
+			}
+			if a.renames > 0 {
+				vm["name"] = "new-name"
+			}
 			if !a.missing {
 				if a.limit == -1 {
 					vm["memoryUnlimitedEnabled"] = true
@@ -137,6 +153,9 @@ func (a *memoryLimitAPI) client(t *testing.T) *client.Client {
 					}
 					a.limit = int(finite)
 				}
+				if ram, ok := body["ram"].(float64); ok {
+					a.memory = int(ram)
+				}
 				if reserve, ok := body["memoryReservation"].(float64); ok {
 					a.reservation = int(reserve)
 				}
@@ -150,6 +169,12 @@ func (a *memoryLimitAPI) client(t *testing.T) *client.Client {
 				fmt.Fprint(w, `{"id":"act-1","state":{"completed":{}}}`)
 			}
 		case "PATCH /compute/v1/vcenters/virtual_machines/rename":
+			if a.outcome == "rename" {
+				a.renames++
+				w.Header().Set("Location", "act-1")
+				w.WriteHeader(http.StatusCreated)
+				return
+			}
 			if a.outcome != "later rename failed" {
 				t.Error("unexpected rename")
 			}
@@ -236,9 +261,9 @@ func TestVMwareMemoryLimitRefresh(t *testing.T) {
 				state.RawState, _ = state.AttrsAsObjectValue(r.CoreConfigSchema().ImpliedType())
 			}
 			a.missing = true
-			_, diags := r.RefreshWithoutUpgrade(context.Background(), state, c)
-			if !diags.HasError() {
-				t.Fatal("disappearing metadata, including a known zero, must fail closed")
+			next, diags := r.RefreshWithoutUpgrade(context.Background(), state, c)
+			if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || next.Attributes["memory_limit"] != fmt.Sprint(limit) {
+				t.Fatalf("disappearing metadata must warn and retain the prior limit: %v %v", next, diags)
 			}
 		})
 	}
@@ -298,6 +323,7 @@ func TestVMwareMemoryLimitOmissionAndReservation(t *testing.T) {
 }
 
 func TestVMwareMemoryLimitObservedAndValidation(t *testing.T) {
+	unlimited := -1
 	for _, tc := range []struct {
 		body    string
 		value   *int
@@ -305,8 +331,12 @@ func TestVMwareMemoryLimitObservedAndValidation(t *testing.T) {
 	}{
 		{`{}`, nil, false},
 		{`{"memoryUnlimitedEnabled":false}`, nil, true},
-		{`{"memoryUnlimitedEnabled":true,"limitedMemory":0}`, nil, true},
-		{`{"limitedMemory":-1}`, nil, true},
+		{`{"memoryUnlimitedEnabled":true,"limitedMemory":0}`, &unlimited, false},
+		{`{"memoryUnlimitedEnabled":true,"limitedMemory":-1}`, &unlimited, false},
+		{`{"limitedMemory":-1}`, &unlimited, false},
+		{`{"memoryUnlimitedEnabled":false,"limitedMemory":-1}`, nil, true},
+		{`{"memoryUnlimitedEnabled":true,"limitedMemory":1048576}`, nil, true},
+		{`{"limitedMemory":-2}`, nil, true},
 	} {
 		var vm client.VirtualMachine
 		if err := json.Unmarshal([]byte(tc.body), &vm); err != nil {
@@ -336,7 +366,7 @@ func TestVMwareMemoryLimitCreateCustomization(t *testing.T) {
 		r := resourceVirtualMachine()
 		r.CreateWithoutTimeout = func(ctx context.Context, d *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
 			d.SetId("vm-1")
-			ctx, recoverLimit := vmwareTrackMemoryLimit(ctx, d, getClient(meta))
+			ctx, recoverLimit := vmwareTrackMemoryAllocation(ctx, d, getClient(meta))
 			defer recoverLimit(&diags)
 			if diags = vmwareCreateSizingPatch(ctx, getClient(meta), d); diags.HasError() {
 				return diags
@@ -427,7 +457,7 @@ func TestVMwareMemoryLimitUnknownApply(t *testing.T) {
 func TestVMwareMemoryLimitFailedCreateRetainsIdentity(t *testing.T) {
 	r := resourceVirtualMachine()
 	r.CreateWithoutTimeout = func(ctx context.Context, d *schema.ResourceData, meta interface{}) (diags diag.Diagnostics) {
-		_, recoverLimit := vmwareTrackMemoryLimit(ctx, d, getClient(meta))
+		_, recoverLimit := vmwareTrackMemoryAllocation(ctx, d, getClient(meta))
 		defer recoverLimit(&diags)
 		// Deployment accepted and the identity recovered, but no authoritative
 		// sizing read was possible. Do not invent memory_limit=0 via Set(nil).
@@ -521,28 +551,221 @@ func TestVMwareMemoryLimitLaterFailureKeepsObservedChanges(t *testing.T) {
 	}
 }
 
-func TestVMwareMemoryLimitRemovedMissingMetadata(t *testing.T) {
-	for _, cloudInit := range []bool{false, true} {
-		t.Run(fmt.Sprint("cloud-init=", cloudInit), func(t *testing.T) {
+func TestVMwareReservationRetry(t *testing.T) {
+	for _, outcome := range []string{"rejected", "activity failed"} {
+		for _, resize := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/resize=%t", outcome, resize), func(t *testing.T) {
+				ctx := context.Background()
+				r := resourceVirtualMachine()
+				state := memoryLimitTestState(t, r, map[string]any{"memory_limit": g4, "memory_reservation": g1, "memory_hot_add_enabled": true})
+				cfg := memoryLimitTestConfig()
+				cfg["memory_reservation"] = g2
+				cfg["memory_hot_add_enabled"] = true
+				if resize {
+					cfg["memory"] = g4
+				}
+				a := &memoryLimitAPI{limit: g4, reservation: g1, memory: g2, hotAdd: true, outcome: outcome}
+				c := a.client(t)
+				failed, diags := r.Apply(ctx, state, memoryLimitTestPlan(t, r, state, cfg), c)
+				if !diags.HasError() || len(a.patches) != 1 || a.patches[0]["memoryReservation"] != float64(g2) || a.reservation != g1 || failed == nil || failed.ID != "vm-1" {
+					t.Fatalf("expected a failed reservation write: %v %v", diags, a.patches)
+				}
+				if got := failed.Attributes["memory_reservation"]; got != fmt.Sprint(g1) {
+					t.Errorf("failed apply recorded reservation %q, want %d", got, g1)
+				}
+				a.outcome = "success"
+				failed.RawState, _ = failed.AttrsAsObjectValue(r.CoreConfigSchema().ImpliedType())
+				refreshed, diags := r.RefreshWithoutUpgrade(ctx, failed, c)
+				if diags.HasError() {
+					t.Fatal(diags)
+				}
+				refreshed.RawState, _ = refreshed.AttrsAsObjectValue(r.CoreConfigSchema().ImpliedType())
+				retry := memoryLimitTestPlan(t, r, refreshed, cfg)
+				if change := retry.Attributes["memory_reservation"]; change == nil || change.Old != fmt.Sprint(g1) || change.New != fmt.Sprint(g2) {
+					t.Errorf("missing reservation retry: %+v", change)
+				}
+				next, diags := r.Apply(ctx, refreshed, retry, c)
+				if diags.HasError() || len(a.patches) != 2 || a.patches[1]["memoryReservation"] != float64(g2) || a.reservation != g2 || a.memory != cfg["memory"] || a.powers != 0 || next.Attributes["memory_reservation"] != fmt.Sprint(g2) {
+					t.Fatalf("retry failed: %v patches=%v", diags, a.patches)
+				}
+				if diff := memoryLimitTestPlan(t, r, next, cfg); !diff.Empty() {
+					t.Fatalf("did not converge: %v", diff)
+				}
+			})
+		}
+	}
+}
+
+func TestVMwareReservationFirstWriteFailure(t *testing.T) {
+	r := resourceVirtualMachine()
+	state := memoryLimitTestState(t, r, nil)
+	cfg := memoryLimitTestConfig()
+	cfg["memory_reservation"] = g1
+	a := &memoryLimitAPI{missing: true, outcome: "rejected"}
+	next, diags := r.Apply(context.Background(), state, memoryLimitTestPlan(t, r, state, cfg), a.client(t))
+	if !diags.HasError() || len(a.patches) != 1 || next == nil || next.ID != "vm-1" {
+		t.Fatalf("expected a rejected first write: %v %v", diags, a.patches)
+	}
+	if value, set := next.Attributes["memory_reservation"]; set {
+		t.Fatalf("failed write invented a prior reservation: %q", value)
+	}
+	if change := memoryLimitTestPlan(t, r, next, cfg).Attributes["memory_reservation"]; change == nil || change.New != fmt.Sprint(g1) {
+		t.Fatalf("missing first write retry: %+v", change)
+	}
+}
+
+func TestVMwareReservationIgnoredDuringSizing(t *testing.T) {
+	for _, prior := range []map[string]any{nil, {"memory_reservation": g1}} {
+		r := resourceVirtualMachine()
+		state := memoryLimitTestState(t, r, prior)
+		planned := memoryLimitTestConfig()
+		planned["expose_hardware_virtualization"] = true
+		if prior != nil {
+			planned["memory_reservation"] = g1
+		}
+		diff := memoryLimitTestPlan(t, r, state, planned)
+		// Terraform retains the old value (including null) in the effective
+		// plan but the original configuration still contains the new value.
+		diff.RawPlan = diff.RawConfig
+		planned["memory_reservation"] = g2
+		diff.RawConfig = ctyFromJSON(t, r.CoreConfigSchema().ImpliedType(), planned)
+		a := &memoryLimitAPI{limit: g4, reservation: g1}
+		_, diags := r.Apply(context.Background(), state, diff, a.client(t))
+		if diags.HasError() || len(a.patches) != 1 {
+			t.Fatalf("expected a sizing update: %v %v", diags, a.patches)
+		}
+		got, sent := a.patches[0]["memoryReservation"]
+		if sent != (prior != nil) || (sent && got != float64(g1)) {
+			t.Fatalf("ignored reservation changed: prior=%v patch=%v", prior, a.patches[0])
+		}
+	}
+}
+
+func TestVMwareReservationWithoutLimitMetadata(t *testing.T) {
+	for _, create := range []bool{true, false} {
+		t.Run(fmt.Sprintf("create=%t", create), func(t *testing.T) {
 			r := resourceVirtualMachine()
-			prior := map[string]interface{}{"memory_limit": g4}
-			cfg := memoryLimitTestConfig() // memory_limit deliberately removed
-			if cloudInit {
-				prior["cloud_init"] = map[string]interface{}{"user-data": "b2xk"}
-				cfg["cloud_init"] = map[string]interface{}{"user-data": "bmV3"}
-				cfg["allow_vm_restart"] = true
-			} else {
-				cfg["expose_hardware_virtualization"] = true
+			state := memoryLimitTestState(t, r, map[string]any{"memory_reservation": g1})
+			if create {
+				state = &terraform.InstanceState{}
+				r.CreateWithoutTimeout = func(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
+					d.SetId("vm-1")
+					return vmwareCreateSizingPatch(ctx, getClient(meta), d)
+				}
 			}
-			state := memoryLimitTestState(t, r, prior)
-			a := &memoryLimitAPI{missing: true}
+			cfg := memoryLimitTestConfig()
+			cfg["memory_reservation"] = g2
+			a := &memoryLimitAPI{missing: true, reservation: g1}
 			next, diags := r.Apply(context.Background(), state, memoryLimitTestPlan(t, r, state, cfg), a.client(t))
-			if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), "memory limit metadata") || len(a.patches) != 0 || a.powers != 0 {
-				t.Fatalf("known limit with missing metadata must stop before mutation: %v", diags)
+			if diags.HasError() || len(a.patches) != 1 || a.patches[0]["memoryReservation"] != float64(g2) || next.Attributes["memory_reservation"] != fmt.Sprint(g2) {
+				t.Fatalf("reservation should reach the API: %v patches=%v", diags, a.patches)
 			}
-			if next.Attributes["memory_limit"] != fmt.Sprint(g4) || next.Attributes["power_state"] != "on" {
-				t.Fatalf("preflight must preserve prior state: %v", next)
+			if _, present := next.Attributes["memory_limit"]; present || a.patches[0]["limitedMemory"] != nil || a.patches[0]["memoryUnlimitedEnabled"] != nil {
+				t.Fatalf("invented a limit: %v %v", next, a.patches)
 			}
 		})
+	}
+}
+
+func TestVMwareMemoryLimitConfiguredReservation(t *testing.T) {
+	for _, omit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missingLiveReservation=%t", omit), func(t *testing.T) {
+			r := resourceVirtualMachine()
+			state := memoryLimitTestState(t, r, map[string]any{"memory_limit": g4, "memory_reservation": g1})
+			cfg := memoryLimitTestConfig()
+			cfg["memory_reservation"] = g1
+			cfg["memory_limit"] = g2
+			a := &memoryLimitAPI{limit: g4, reservation: g4, omitReservation: omit}
+			next, diags := r.Apply(context.Background(), state, memoryLimitTestPlan(t, r, state, cfg), a.client(t))
+			if diags.HasError() || len(a.patches) != 1 || a.powers != 0 || a.patches[0]["limitedMemory"] != float64(g2) || a.patches[0]["memoryReservation"] != float64(g1) {
+				t.Fatalf("expected a single PATCH with the configured allocation: %v %v", diags, a.patches)
+			}
+			if diff := memoryLimitTestPlan(t, r, next, cfg); !diff.Empty() {
+				t.Fatalf("allocation did not converge: %v", diff)
+			}
+		})
+	}
+}
+
+func TestVMwareMemoryLimitReservationMetadata(t *testing.T) {
+	for _, test := range []string{"rename", "hardware", "change reservation", "contradictory limit"} {
+		t.Run(test, func(t *testing.T) {
+			r := resourceVirtualMachine()
+			state := memoryLimitTestState(t, r, map[string]any{"memory_limit": g4, "memory_reservation": g1})
+			cfg := memoryLimitTestConfig()
+			cfg["memory_reservation"] = g1
+			a := &memoryLimitAPI{missing: true, reservation: g1}
+			switch test {
+			case "rename":
+				a.outcome = "rename"
+				cfg["name"] = "new-name"
+			case "hardware":
+				a.contradiction = true
+				cfg["expose_hardware_virtualization"] = true
+			case "change reservation":
+				cfg["memory_reservation"] = g2
+			case "contradictory limit":
+				state = memoryLimitTestState(t, r, map[string]any{"memory_reservation": g1})
+				a.contradiction = true
+				cfg["memory_reservation"] = g2
+			}
+			next, diags := r.Apply(context.Background(), state, memoryLimitTestPlan(t, r, state, cfg), a.client(t))
+			if test == "change reservation" || test == "contradictory limit" {
+				want := "memory limit metadata"
+				if test == "contradictory limit" {
+					want = "inconsistent memory limit"
+				}
+				if !diags.HasError() || !strings.Contains(fmt.Sprint(diags), want) || len(a.patches) != 0 || a.powers != 0 {
+					t.Fatalf("unsafe allocation: %v patches=%v", diags, a.patches)
+				}
+				return
+			}
+			if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || a.powers != 0 || next.Attributes["memory_limit"] != fmt.Sprint(g4) || next.Attributes["memory_reservation"] != fmt.Sprint(g1) {
+				t.Fatalf("unrelated update should retain allocation and warn: %v %v", next, diags)
+			}
+			if test == "rename" && (a.renames != 1 || len(a.patches) != 0 || next.Attributes["name"] != "new-name") {
+				t.Fatalf("expected only a rename: %v %v", next, a.patches)
+			}
+			if test == "hardware" {
+				if len(a.patches) != 1 {
+					t.Fatalf("missing hardware update: %v", a.patches)
+				}
+				if a.patches[0]["memoryReservation"] != float64(g1) {
+					t.Fatal("sizing update dropped an explicit reservation")
+				}
+			}
+		})
+	}
+}
+
+func TestVMwareMemoryLimitUnrelatedUpdateWithoutMetadata(t *testing.T) {
+	r := resourceVirtualMachine()
+	state := memoryLimitTestState(t, r, map[string]any{"memory_limit": g4})
+	cfg := memoryLimitTestConfig()
+	cfg["expose_hardware_virtualization"] = true
+	a := &memoryLimitAPI{missing: true}
+	next, diags := r.Apply(context.Background(), state, memoryLimitTestPlan(t, r, state, cfg), a.client(t))
+	if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || len(a.patches) != 1 || next.Attributes["memory_limit"] != fmt.Sprint(g4) {
+		t.Fatalf("unrelated update should retain limit and warn: %v %v %v", next, diags, a.patches)
+	}
+	for _, field := range []string{"memoryReservation", "limitedMemory", "memoryUnlimitedEnabled"} {
+		if _, ok := a.patches[0][field]; ok {
+			t.Errorf("unrequested allocation field: %s", field)
+		}
+	}
+}
+
+func TestVMwareMemoryLimitUnmanagedAnomaly(t *testing.T) {
+	for _, prior := range []map[string]any{nil, {"memory_limit": g2}} {
+		r := resourceVirtualMachine()
+		state := memoryLimitTestState(t, r, prior)
+		a := &memoryLimitAPI{contradiction: true}
+		next, diags := r.RefreshWithoutUpgrade(context.Background(), state, a.client(t))
+		if diags.HasError() || len(diags) == 0 || diags[0].Severity != diag.Warning || !strings.Contains(diags[0].Summary, "memory_limit") {
+			t.Fatalf("unmanaged refresh must warn: %v", diags)
+		}
+		if next.Attributes["memory_limit"] != state.Attributes["memory_limit"] {
+			t.Fatalf("changed limit despite invalid observation: %v", next)
+		}
 	}
 }

@@ -4,12 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/cloud-temple/terraform-provider-cloudtemple/internal/client"
 	"github.com/hashicorp/go-cty/cty"
 	ctyjson "github.com/hashicorp/go-cty/cty/json"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 )
@@ -384,6 +387,92 @@ func TestComputeInlineAdapterPlanTimeIPCollision_NoIdentity(t *testing.T) {
 					}
 					assertCalls(t, rec)
 				}
+			})
+		})
+	}
+}
+
+// Exercise both Compute adapter schemas with Terraform's real ignore_changes
+// processing. The fake VM exposes only the fields needed for a rename.
+func TestComputeIgnoredInlineIPTerraformCore(t *testing.T) {
+	requireComputeTerraformCLI(t)
+	for _, surface := range []struct {
+		name string
+		vm   func() *schema.Resource
+	}{
+		{"cloudtemple_compute_virtual_machine", resourceVirtualMachine},
+		{"cloudtemple_compute_iaas_opensource_virtual_machine", resourceOpenIaasVirtualMachine},
+	} {
+		t.Run(surface.name, func(t *testing.T) {
+			const oldIP = "10.0.0.10"
+			const newIP = "10.0.0.11"
+			factory := func() (*schema.Provider, error) {
+				vm := surface.vm()
+				conflict := func(_ context.Context, _, ip string) (*client.StaticIP, error) {
+					if ip != oldIP {
+						return nil, fmt.Errorf("checked ignored IP %s", ip)
+					}
+					return nil, nil
+				}
+				r := &schema.Resource{
+					Schema:        map[string]*schema.Schema{"name": {Type: schema.TypeString, Required: true}, "os_network_adapter": vm.Schema["os_network_adapter"]},
+					CustomizeDiff: inlineAdapterIPCollisionDiff(conflict),
+					CreateContext: func(_ context.Context, d *schema.ResourceData, _ any) diag.Diagnostics {
+						d.SetId("vm")
+						blocks := plannedInlineAdapters(d)
+						blocks[0].(map[string]any)["id"] = "adapter-1"
+						if err := d.Set("os_network_adapter", blocks); err != nil {
+							return diag.FromErr(err)
+						}
+						return nil
+					},
+					ReadContext:   func(context.Context, *schema.ResourceData, any) diag.Diagnostics { return nil },
+					DeleteContext: func(_ context.Context, d *schema.ResourceData, _ any) diag.Diagnostics { d.SetId(""); return nil },
+					UpdateContext: func(ctx context.Context, d *schema.ResourceData, _ any) diag.Diagnostics {
+						if d.Get("name") == "managed" {
+							if ips := inlineAdapterIPsForApply(d); len(ips) != 1 || ips[0] != oldIP {
+								return diag.Errorf("explicit IP missing from reconciliation: %v", ips)
+							}
+							return nil
+						}
+						if osAdapterIPConfigured(d.GetRawConfig())[0] != newIP || osAdapterIPConfigured(d.GetRawPlan())[0] != oldIP {
+							return diag.Errorf("expected different configured and planned IPs")
+						}
+						if ips := inlineAdapterIPsForApply(d); len(ips) != 0 {
+							return diag.Errorf("ignored address selected for reconciliation: %v", ips)
+						}
+						status := func(context.Context, string) (bool, bool, error) {
+							return false, false, errors.New("ignored IP triggered network preflight")
+						}
+						return validateInlineAdapterIPPreconditions(ctx, d, status, conflict)
+					},
+				}
+				return &schema.Provider{ResourcesMap: map[string]*schema.Resource{surface.name: r}}, nil
+			}
+			config := func(name, ip string) string {
+				return fmt.Sprintf(`resource "%s" "test" {
+  name = %q
+  os_network_adapter {
+    network_id = "11111111-1111-4111-8111-111111111111"
+    ip_address = %q
+  }
+  lifecycle {
+    ignore_changes = [os_network_adapter[0].ip_address]
+  }
+}`, surface.name, name, ip)
+			}
+			resource.UnitTest(t, resource.TestCase{
+				ProviderFactories: map[string]func() (*schema.Provider, error){"cloudtemple": factory},
+				Steps: []resource.TestStep{
+					{Config: config("vm", oldIP)},
+					{Config: config("renamed", newIP), Check: resource.ComposeTestCheckFunc(
+						resource.TestCheckResourceAttr(surface.name+".test", "name", "renamed"),
+						resource.TestCheckResourceAttr(surface.name+".test", "os_network_adapter.0.ip_address", oldIP),
+					)},
+					// An explicit, unignored address still needs reconciliation even
+					// when it matches stored intent, as read cannot detect IP drift.
+					{Config: strings.Replace(config("managed", oldIP), "ignore_changes = [os_network_adapter[0].ip_address]", "", 1)},
+				},
 			})
 		})
 	}

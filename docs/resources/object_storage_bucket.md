@@ -61,8 +61,17 @@ output "bucket_endpoint" {
   value = cloudtemple_object_storage_bucket.private.endpoint
 }
 
-output "bucket_id" {
-  value = cloudtemple_object_storage_bucket.private.id
+output "bucket_name" {
+  value = cloudtemple_object_storage_bucket.private.name
+}
+
+# Query the API UUID separately when another service requires it.
+data "cloudtemple_object_storage_bucket" "private" {
+  name = cloudtemple_object_storage_bucket.private.name
+}
+
+output "bucket_uuid" {
+  value = data.cloudtemple_object_storage_bucket.private.id
 }
 
 # Create a bucket with acl entries
@@ -70,7 +79,7 @@ data "cloudtemple_object_storage_storage_account" "storage_account_1" {
   name = "storage-account-1"
 }
 
-data "cloudtemple_object_storage_storage_account" "storage_account_1" {
+data "cloudtemple_object_storage_storage_account" "storage_account_2" {
   name = "storage-account-2"
 }
 
@@ -98,10 +107,6 @@ resource "cloudtemple_object_storage_bucket" "with_acl" {
 }
 
 # Upload a file to the bucket
-data "cloudtemple_object_storage_role" "maintainer" {
-  name = "maintainer"
-}
-
 resource "cloudtemple_object_storage_storage_account" "storage-account-demo-upload" {
   name = "storage-account-demo-upload"
 }
@@ -156,7 +161,7 @@ output "pbt_bucket_02_files" {
 
 ### Required
 
-- `access_type` (String) The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry.
+- `access_type` (String) The access type for the bucket. Possible values are: `public`, `private`, `custom`. Only `custom` accepts a `whitelist` and requires at least one entry. When changing access mode, check that `ignore_changes` does not retain an incompatible list or mode.
 - `name` (String) The name of the bucket. Must be alphanumeric (with hyphens and underscores) and up to 255 characters.
 
 ### Optional
@@ -170,7 +175,7 @@ output "pbt_bucket_02_files" {
 ### Read-Only
 
 - `endpoint` (String) The endpoint URL of the bucket.
-- `id` (String) The ID of the bucket.
+- `id` (String) Terraform uses the bucket name as the resource ID on creation and import. Use `name` to reference the bucket and the `cloudtemple_object_storage_bucket` data source's `id` for the API UUID. If state already contains a separate UUID, the provider verifies and retains it.
 - `namespace` (String) The namespace of the bucket.
 - `retention_period` (Number) The retention period of the bucket.
 - `tags` (List of Object) The tags associated with the bucket. (see [below for nested schema](#nestedatt--tags))

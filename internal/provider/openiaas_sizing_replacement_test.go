@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cloud-temple/terraform-provider-cloudtemple/internal/client"
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/resource"
@@ -108,6 +109,7 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 		cpu, cores, priorCores  int
 		wantError, wantCreation bool
 	}{
+		{name: "rename with ignored cores", trigger: "rename", cpu: 4, cores: 4, priorCores: 2, ignored: "num_cores_per_socket, secure_boot, boot_firmware"},
 		{name: "explicit template replacement", trigger: "template", cores: 1, wantCreation: true},
 		{name: "omitted template replacement", trigger: "template", wantCreation: true},
 		{name: "invalid declared replacement", trigger: "template", cores: 4, wantError: true},
@@ -168,7 +170,20 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 					return nil
 				}
 				r.ReadContext = func(context.Context, *schema.ResourceData, interface{}) diag.Diagnostics { return nil }
-				r.UpdateContext = func(context.Context, *schema.ResourceData, interface{}) diag.Diagnostics { return nil }
+				r.UpdateContext = func(_ context.Context, d *schema.ResourceData, _ interface{}) diag.Diagnostics {
+					live := &client.OpenIaaSVirtualMachine{Name: "sizing-test", CPU: 4, Memory: 1024, NumCoresPerSocket: tc.priorCores, BootFirmware: "bios"}
+					desired := openIaasVMDesiredPropertiesFromResourceData(d)
+					patch, changed, reboot := buildOpenIaasVMPropertiesPatch(live, desired)
+					changed, reboot = forceOpenIaasSizingReassert(patch, desired, openIaasVMForcedFields(d), changed, reboot)
+					if !changed || patch.Name != "renamed" || patch.NumCoresPerSocket != 0 || reboot {
+						return diag.Errorf("rename must leave ignored topology alone: name=%q cores=%d reboot=%t", patch.Name, patch.NumCoresPerSocket, reboot)
+					}
+					if patch.SecureBoot != nil || patch.BootFirmware != "" {
+						return diag.Errorf("rename changed ignored boot settings: firmware=%q secureBoot present=%t", patch.BootFirmware, patch.SecureBoot != nil)
+					}
+					record("apply", d.GetRawConfig())
+					return nil
+				}
 				r.DeleteContext = func(_ context.Context, d *schema.ResourceData, _ interface{}) diag.Diagnostics {
 					d.SetId("")
 					return nil
@@ -188,6 +203,17 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 				coreConfig, extra, trigger := "", "", ""
 				if cores != 0 {
 					coreConfig = fmt.Sprintf("num_cores_per_socket = %d", cores)
+				}
+				if tc.trigger == "rename" {
+					if initial {
+						coreConfig += `
+  boot_firmware = "bios"
+  secure_boot = false`
+					} else {
+						coreConfig += `
+  boot_firmware = "uefi"
+  secure_boot = true`
+					}
 				}
 				if tc.trigger == "triggered" {
 					extra = fmt.Sprintf("resource \"terraform_data\" \"rotate\" { input = %d }\n", rotate)
@@ -218,6 +244,11 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 					}
 				},
 			}
+			if tc.trigger == "rename" {
+				step.Config = strings.Replace(step.Config, "sizing-test", "renamed", 1)
+				step.PlanOnly, step.ExpectNonEmptyPlan = false, false
+				step.Check = resource.ComposeTestCheckFunc(resource.TestCheckResourceAttr(address, "name", "renamed"), resource.TestCheckResourceAttr(address, "num_cores_per_socket", "2"))
+			}
 			if tc.wantError {
 				step.ExpectError = regexp.MustCompile(regexp.QuoteMeta(fmt.Sprintf("cpu (%d) must be a multiple of num_cores_per_socket (%d)", tc.cpu, tc.cores)))
 			}
@@ -231,7 +262,7 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 					)},
 					step,
 					// Capture only the tested step and reset plan flags BEFORE SDK cleanup.
-					{Config: config(true), PlanOnly: true, PreConfig: func() {
+					{Config: config(true), PlanOnly: true, ExpectNonEmptyPlan: tc.trigger == "rename", PreConfig: func() {
 						mu.Lock()
 						checked = append([]string(nil), observed...)
 						mu.Unlock()
@@ -240,6 +271,9 @@ func TestOpenIaasSizingTerraformCore(t *testing.T) {
 				},
 			})
 			calls := strings.Join(checked, "\n")
+			if tc.trigger == "rename" && !strings.Contains(calls, "apply cpu=4") {
+				t.Fatalf("rename did not reach apply: %s", calls)
+			}
 			originalCores := "null"
 			if tc.cores != 0 {
 				originalCores = fmt.Sprint(tc.cores)

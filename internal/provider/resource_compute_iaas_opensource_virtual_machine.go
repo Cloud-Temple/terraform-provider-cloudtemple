@@ -19,8 +19,8 @@ import (
 func resourceOpenIaasVirtualMachine() *schema.Resource {
 	return &schema.Resource{
 		Description: "Create and manage virtual machines over an Open IaaS infrastructure.\n\n" +
-			"CPU and memory must be positive. Known, explicitly declared cpu and num_cores_per_socket values are validated before lifecycle.ignore_changes: cpu must be a multiple of num_cores_per_socket. " +
-			"Resolved creation topology is also validated, including replacements requested with -replace or replace_triggered_by. Existing-VM plans defer effective topology checks to the API because they may be intermediate replacement plans. " +
+			"CPU and memory must be positive. Known, explicitly declared `cpu` and `num_cores_per_socket` values are validated before `lifecycle.ignore_changes`. The `cpu` value must be a multiple of `num_cores_per_socket`. " +
+			"Resolved creation topology is also validated, including replacements requested with `-replace` or `replace_triggered_by`. Existing-VM plans defer effective topology checks to the API because they may be intermediate replacement plans. " +
 			"Omitted or unknown topology is left to the API. The backend also enforces cpuMax (not exposed separately by this resource) and the CPU limit based on the smallest core count among enabled hosts in the pool. " +
 			"These backend checks remain authoritative at apply time; a deferred rejection may occur after earlier apply actions, including powering off a VM for a sizing update.",
 
@@ -71,7 +71,7 @@ func resourceOpenIaasVirtualMachine() *schema.Resource {
 			},
 			"cpu": {
 				Type:         schema.TypeInt,
-				Description:  "The number of virtual CPUs (at least 1). Must be a multiple of num_cores_per_socket when that argument is configured. The backend validates the host capacity limit. Note: Changing this value for a running VM will cause it to be powered off and back on.",
+				Description:  "The number of virtual CPUs (at least 1). Must be a multiple of `num_cores_per_socket` when that argument is configured. The backend validates the host capacity limit. Note: Changing this value for a running VM will cause it to be powered off and back on.",
 				Required:     true,
 				ValidateFunc: validation.IntAtLeast(1),
 			},
@@ -1290,7 +1290,7 @@ func openIaasVirtualMachineUpdate(ctx context.Context, d *schema.ResourceData, m
 		}
 	}
 
-	if inlineAdaptersNeedCollection(d.HasChange("os_network_adapter"), osAdapterIPConfigured(d.GetRawConfig())) {
+	if inlineAdaptersNeedCollection(d.HasChange("os_network_adapter"), inlineAdapterIPsForApply(d)) {
 		for _, networkAdapter := range d.Get("os_network_adapter").([]interface{}) {
 			if networkAdapter == nil {
 				continue
@@ -1524,8 +1524,8 @@ type openIaasVMDesiredProperties struct {
 }
 
 // openIaasVMDesiredPropertiesFromResourceData extracts the desired VM
-// properties and the raw-config evidence for the Optional+Computed
-// attributes.
+// properties. For Optional+Computed settings, raw config establishes
+// presence and the effective plan supplies the value after ignore_changes.
 func openIaasVMDesiredPropertiesFromResourceData(d *schema.ResourceData) openIaasVMDesiredProperties {
 	desired := openIaasVMDesiredProperties{
 		Name:             d.Get("name").(string),
@@ -1537,16 +1537,15 @@ func openIaasVMDesiredPropertiesFromResourceData(d *schema.ResourceData) openIaa
 	desired.AutoPowerOn = &autoPowerOn
 	if raw := d.GetRawConfig(); !raw.IsNull() && raw.IsKnown() {
 		if v := raw.GetAttr("secure_boot"); !v.IsNull() && v.IsKnown() {
-			secureBoot := v.True()
+			secureBoot := d.Get("secure_boot").(bool)
 			desired.SecureBoot = &secureBoot
 		}
 		if v := raw.GetAttr("num_cores_per_socket"); !v.IsNull() && v.IsKnown() {
-			cores, _ := v.AsBigFloat().Int64()
-			coresInt := int(cores)
-			desired.NumCoresPerSocket = &coresInt
+			cores := d.Get("num_cores_per_socket").(int)
+			desired.NumCoresPerSocket = &cores
 		}
 		if v := raw.GetAttr("boot_firmware"); !v.IsNull() && v.IsKnown() {
-			firmware := v.AsString()
+			firmware := d.Get("boot_firmware").(string)
 			desired.BootFirmware = &firmware
 		}
 	}
@@ -1794,12 +1793,10 @@ func handleUpdateOSDevices(ctx context.Context, c *client.Client, d *schema.Reso
 	// Indexes the raw configuration before the nil-filtered adapter slice is
 	// walked: the raw config list is aligned with the unfiltered d.Get list.
 	txConfigured := osAdapterTxConfigured(d.GetRawConfig(), d.Get("os_network_adapter").([]interface{}))
-	// ip_address is read from the raw config too, for the same reason as
-	// tx_checksumming: the merged map cannot be trusted for a value the state
-	// merge can reintroduce. The raw list is index-aligned with the unfiltered
-	// d.Get list, so the index is remapped to the adapter id the loops key on.
+	// Remap only addresses retained by the plan to the adapter IDs used
+	// below. Keep the original indexes until after this lookup.
 	ipConfigured := map[string]string{}
-	for index, ip := range osAdapterIPConfigured(d.GetRawConfig()) {
+	for index, ip := range inlineAdapterIPsForApply(d) {
 		adapters := d.Get("os_network_adapter").([]interface{})
 		if index >= len(adapters) {
 			continue
