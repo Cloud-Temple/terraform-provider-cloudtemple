@@ -225,8 +225,7 @@ func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live 
 	if err != nil {
 		return false, err
 	}
-	reservation := vmwareReservationChange(d)
-	if desired == nil && reservation == nil {
+	if desired == nil && vmwareReservationChange(d) == nil {
 		// An unchanged reservation must not block unrelated updates.
 		// The final read still reports missing or inconsistent metadata.
 		return false, nil
@@ -245,6 +244,9 @@ func vmwarePrepareMemoryLimit(ctx context.Context, d *schema.ResourceData, live 
 	if desired != nil {
 		effective = desired
 	}
+	// Validate against the same reservation the sizing PATCH will send,
+	// including an unchanged setting that replaces an out-of-band value.
+	reservation := vmwareConfiguredReservation(d)
 	if reservation == nil {
 		reservation = live.MemoryReservation
 	}
